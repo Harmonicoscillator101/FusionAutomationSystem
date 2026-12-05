@@ -1,0 +1,48 @@
+body {
+  margin: 0;
+  color: #202124;
+  background: #fff;
+  font-family: system-ui, "Microsoft YaHei", sans-serif;
+  line-height: 1.6;
+}
+
+header {
+  border-bottom: 1px solid #ddd;
+  padding-block: 0.75rem;
+}
+
+.container {
+  width: min(52rem, calc(100% - 2rem));
+  margin-inline: auto;
+}
+
+.brand {
+  font-weight: 700;
+}
+
+main {
+  padding-block: 2rem;
+}
+
+h1 {
+  font-size: clamp(1.8rem, 5vw, 2.5rem);
+  line-height: 1.2;
+  margin-block: 0 0.75rem;
+}
+
+nav {
+  margin-top: 2rem;
+}
+
+.modules {
+  margin-block: 1rem 0;
+  padding-left: 1.5rem;
+}
+
+.modules li + li {
+  margin-top: 0.75rem;
+}
+
+.modules p {
+  margin-block: 0;
+}
