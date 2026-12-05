@@ -16,6 +16,11 @@ def home():
     return FileResponse(WEB_DIR / "index.html")
 
 
+@app.get("/mission", include_in_schema=False)
+def mission():
+    return FileResponse(WEB_DIR / "mission.html")
+
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
