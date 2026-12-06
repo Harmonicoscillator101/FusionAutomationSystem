@@ -13,6 +13,11 @@ app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
 
 @app.get("/", include_in_schema=False)
 def home():
+    return FileResponse(WEB_DIR / "mission.html")
+
+
+@app.get("/modules", include_in_schema=False)
+def modules():
     return FileResponse(WEB_DIR / "index.html")
 
 

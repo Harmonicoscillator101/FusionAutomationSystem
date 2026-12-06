@@ -6,233 +6,312 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  // All capacities, risk scores and trajectories below are fictional demo values.
-  // This adapter makes no network requests and is not a fusion physics model.
-  var SCENARIOS = Object.freeze([
-    Object.freeze({ id: 'peak', name: '晚高峰增供', description: '城市需求升至 1,400 MW，比较增发与储能支援方案。', task: '未来两小时城市用电需求上升至 1400 MW，请提高供能能力，同时保证装置安全。', demandMW: 1400, durationHours: 2 }),
-    Object.freeze({ id: 'instability', name: '装置异常响应', description: '二号电站已受限，需要重新安排供能与储能支援。', task: '二号聚变电站出现演示异常，请降低其负荷，并维持未来两小时 1400 MW 的城市供能。', demandMW: 1400, durationHours: 2 }),
-    Object.freeze({ id: 'shortage', name: '供能缺口处置', description: '1,800 MW 需求超出当前两小时可持续供能能力。', task: '城市需要连续两小时 1800 MW 供能，请评估可行性，并明确报告无法满足的缺口。', demandMW: 1800, durationHours: 2 })
+  // Fictional, deterministic demonstration only. Device types are labels,
+  // not claims about real fusion performance or diagnostic observables.
+  var DEVICE_TYPES = Object.freeze([
+    Object.freeze({ id: 'tokamak', label: '托卡马克', description: '磁约束装置分类；本演示不建立该型号的真实物理模型。', metricsNote: '使用通用 0–100 示例指标，预留独立 profile 对接。' }),
+    Object.freeze({ id: 'stellarator', label: '仿星器', description: '磁约束装置分类；本演示不建立该型号的真实物理模型。', metricsNote: '使用通用 0–100 示例指标，预留独立 profile 对接。' }),
+    Object.freeze({ id: 'frc', label: '场反位形', description: '装置分类；本演示不建立该型号的真实物理模型。', metricsNote: '使用通用 0–100 示例指标，预留独立 profile 对接。' })
   ]);
-  var STORAGE = Object.freeze({ availableMWh: 480, maxPowerMW: 300 });
-  var TERMINAL = ['approved', 'rejected', 'taken_over'];
-  var sequence = 0;
+  var FINAL_PHASES = ['executed', 'rejected', 'taken_over'];
+  var serial = 0;
+  var copy = function (x) { return JSON.parse(JSON.stringify(x)); };
   var round = function (v) { return Math.round(v * 100) / 100; };
-  var copy = function (v) { return JSON.parse(JSON.stringify(v)); };
   var finite = function (v) { return typeof v === 'number' && Number.isFinite(v); };
   var now = function () { return new Date().toISOString(); };
-
-  function ensure(condition, message) {
-    if (!condition) throw new Error(message);
+  function ensure(ok, message) { if (!ok) throw new Error(message); }
+  function plain(x) { return x !== null && typeof x === 'object' && !Array.isArray(x); }
+  function keysOnly(x, allowed, name) {
+    ensure(plain(x), name + '必须为对象。');
+    ensure(Object.keys(x).every(function (k) { return allowed.indexOf(k) !== -1; }), name + '包含未知字段。');
   }
-  function snapshot(m) {
-    var s = copy(m);
-    delete s.events;
-    return s;
+  function event(state, title, detail, type, id) {
+    var snapshot = copy(state);
+    delete snapshot.events;
+    state.events.push({ id: id || 'event-' + Date.now().toString(36) + '-' + (++serial), time: now(), title: title, detail: detail, type: type || 'info', snapshot: snapshot });
+    return state;
   }
-  function emit(m, title, detail, type) {
-    m.events.push({ id: m.id + '-event-' + (m.events.length + 1), time: now(), title: title, detail: detail, type: type || 'info', snapshot: snapshot(m) });
-    return m;
+  function capacity(station, thresholds) {
+    if (station.status === 'isolated') return 0;
+    return round(station.capacityMW * (Math.max(station.metrics.instability, station.metrics.wallDamage) >= thresholds.warning ? 0.65 : 1));
   }
-  function stationLimits(m) {
-    return [
-      { id: 'helios', name: '曦光一号', capacityMW: 600 },
-      { id: 'aurora', name: '极光二号', capacityMW: m.faultActive ? 200 : 520 },
-      { id: 'nova', name: '新星三号', capacityMW: 400 }
-    ];
+  function totalCapacity(state) {
+    return round(state.stations.reduce(function (sum, s) { return sum + capacity(s, state.thresholds); }, 0));
   }
-  function allocate(m, target) {
-    var stations = stationLimits(m);
-    var capacity = stations.reduce(function (sum, s) { return sum + s.capacityMW; }, 0);
-    var generation = Math.max(0, Math.min(target, capacity));
-    var remaining = generation;
-    return stations.map(function (s, i) {
-      var power = i === stations.length - 1 ? round(remaining) : round(generation * s.capacityMW / capacity);
-      remaining -= power;
-      return { id: s.id, name: s.name, powerMW: power, capacityMW: s.capacityMW };
+  function statusFor(station, thresholds) {
+    return station.status === 'isolated' ? 'isolated' : Math.max(station.metrics.instability, station.metrics.wallDamage) >= thresholds.warning ? 'warning' : 'online';
+  }
+  function pendingEmergency(state) {
+    return state.alerts.some(function (a) { return a.level === 'critical' && !a.acknowledged; });
+  }
+  function criticalLock(state) {
+    return state.stations.some(function (s) { return s.status === 'isolated'; }) || state.alerts.some(function (a) { return a.level === 'critical'; });
+  }
+  function makeMission(state, source, text, demand, duration) {
+    return { id: 'FAS2-' + Date.now().toString(36).toUpperCase() + '-' + (++serial), source: source, taskText: text, phase: 'analyzing', step: 0, revision: state.revision, demandMW: demand, durationHours: duration, plans: [], selectedPlanId: null, simulation: null, decision: null, recommendedPlanId: null, recommendationReason: '', execution: null };
+  }
+  function outputs(state, target) {
+    var cap = totalCapacity(state);
+    var actual = Math.min(Math.max(0, target), cap);
+    var left = actual;
+    var active = state.stations.filter(function (s) { return capacity(s, state.thresholds) > 0; });
+    var lastId = active.length ? active[active.length - 1].id : null;
+    return state.stations.map(function (s) {
+      var limit = capacity(s, state.thresholds);
+      var power = cap === 0 || limit === 0 ? 0 : s.id === lastId ? round(left) : round(actual * limit / cap);
+      left -= power;
+      return { id: s.id, name: s.name, powerMW: power, capacityMW: limit };
     });
   }
-  function assess(m, plan) {
-    var limits = stationLimits(m);
-    var outputs = Array.isArray(plan.stationOutputs) ? plan.stationOutputs : [];
-    var shapeOK = outputs.length === limits.length && outputs.every(function (s, i) {
-      return s.id === limits[i].id && finite(s.powerMW) && s.powerMW >= 0;
-    });
-    var powerOK = shapeOK && outputs.every(function (s, i) { return s.powerMW <= limits[i].capacityMW + 0.001; });
-    var generation = shapeOK ? outputs.reduce(function (sum, s) { return sum + s.powerMW; }, 0) : 0;
-    var storageValid = finite(plan.storageMW) && plan.storageMW >= 0;
-    var storage = storageValid ? plan.storageMW : 0;
+  function evaluate(state, plan) {
+    var m = state.mission;
+    var validOutputs = Array.isArray(plan.stationOutputs) && plan.stationOutputs.length === state.stations.length && plan.stationOutputs.every(function (s, i) { return s.id === state.stations[i].id && finite(s.powerMW) && s.powerMW >= 0; });
+    var withinCapacity = validOutputs && plan.stationOutputs.every(function (s, i) { return s.powerMW <= capacity(state.stations[i], state.thresholds) + 0.011; });
+    var generation = validOutputs ? plan.stationOutputs.reduce(function (sum, s) { return sum + s.powerMW; }, 0) : 0;
+    var storageOK = finite(plan.storageMW) && plan.storageMW >= 0;
+    var storage = storageOK ? plan.storageMW : 0;
     var supply = round(generation + storage);
     var used = round(storage * m.durationHours);
-    var load = shapeOK ? Math.max.apply(null, outputs.map(function (s, i) { return s.powerMW / limits[i].capacityMW; })) : 2;
-    var risk = Math.min(100, Math.round(12 + load * 37 + (m.faultActive ? 12 : 0) + storage / STORAGE.maxPowerMW * 6));
+    var load = validOutputs ? Math.max.apply(null, plan.stationOutputs.map(function (s, i) { var c = capacity(state.stations[i], state.thresholds); return c > 0 ? s.powerMW / c : s.powerMW > 0 ? 2 : 0; })) : 2;
+    var metric = Math.max.apply(null, [0].concat(state.stations.filter(function (s) { return s.status !== 'isolated'; }).map(function (s) { return Math.max(s.metrics.instability, s.metrics.wallDamage); })));
+    var risk = Math.min(100, Math.round(Math.max(metric, 12 + load * 38) + storage / state.storage.maxPowerMW * 4));
     var checks = [
-      { name: '供需平衡', passed: shapeOK && supply + 0.01 >= m.demandMW, detail: '供给 ' + supply + ' MW / 需求 ' + m.demandMW + ' MW' },
-      { name: '电站功率边界', passed: powerOK, detail: m.faultActive ? '二号站上限降至 200 MW；一号 600 MW，三号 400 MW' : '一号 600 MW，二号 520 MW，三号 400 MW' },
-      { name: '储能输出功率', passed: storageValid && storage <= STORAGE.maxPowerMW + 0.001, detail: '输出 ' + storage + ' MW / 上限 ' + STORAGE.maxPowerMW + ' MW' },
-      { name: '储能持续时长', passed: storageValid && used <= STORAGE.availableMWh + 0.001, detail: m.durationHours + ' 小时使用 ' + used + ' MWh / 可用 ' + STORAGE.availableMWh + ' MWh' },
-      { name: '演示风险边界', passed: risk <= 70, detail: '风险指数 ' + risk + ' / 100，演示阈值 70' }
+      { name: '供需平衡', passed: validOutputs && supply + 0.01 >= m.demandMW, detail: '供给 ' + supply + ' MW / 任务需求 ' + m.demandMW + ' MW' },
+      { name: '电站有效容量', passed: withinCapacity, detail: '正常站按额定演示容量，预警站按 65%，隔离站为 0 MW。' },
+      { name: '储能功率边界', passed: storageOK && storage <= state.storage.maxPowerMW + 0.001, detail: '输出 ' + storage + ' MW / 上限 ' + state.storage.maxPowerMW + ' MW' },
+      { name: '储能能量预算', passed: storageOK && used <= state.storage.availableMWh + 0.001, detail: m.durationHours + ' 小时需 ' + used + ' MWh / 可用 ' + state.storage.availableMWh + ' MWh' },
+      { name: '演示风险边界', passed: risk < state.thresholds.critical, detail: '风险指数 ' + risk + ' / 100，需低于演示危险阈值 ' + state.thresholds.critical },
+      { name: '紧急事件知悉', passed: !pendingEmergency(state), detail: pendingEmergency(state) ? '仍有未知悉的紧急告警，禁止批准普通方案。' : '无未处理的紧急知悉事项；已隔离设备仍保持隔离。' }
     ];
-    return { passed: checks.every(function (c) { return c.passed; }), supplyMW: supply, demandMW: m.demandMW, marginMW: round(supply - m.demandMW), risk: risk, storageUsedMWh: used, storageAvailableMWh: STORAGE.availableMWh, checks: checks };
+    return { passed: checks.every(function (c) { return c.passed; }), supplyMW: supply, demandMW: m.demandMW, marginMW: round(supply - m.demandMW), risk: risk, storageUsedMWh: used, storageAvailableMWh: state.storage.availableMWh, checks: checks };
   }
-  function makePlan(m, id, name, description, generationTarget, storageTarget) {
-    var plan = { id: id, name: name, description: description, stationOutputs: allocate(m, generationTarget), storageMW: round(storageTarget) };
-    var result = assess(m, plan);
-    plan.supplyMW = result.supplyMW;
-    plan.risk = result.risk;
-    plan.feasible = result.passed;
-    plan.reason = result.passed ? '满足本次演示的供需、功率、储能和风险约束。' : result.checks.filter(function (c) { return !c.passed; }).map(function (c) { return c.name + '未通过：' + c.detail; }).join('；');
-    return plan;
+  function plan(state, id, name, description, generation, storage) {
+    var p = { id: id, name: name, description: description, stationOutputs: outputs(state, generation), storageMW: round(storage), recommended: false };
+    var result = evaluate(state, p);
+    p.supplyMW = result.supplyMW;
+    p.risk = result.risk;
+    p.feasible = result.passed;
+    p.reason = result.passed ? '满足当前供需、有效容量、储能和演示风险约束。' : result.checks.filter(function (c) { return !c.passed; }).map(function (c) { return c.name + '未通过：' + c.detail; }).join('；');
+    return p;
   }
-  function makePlans(m) {
-    var total = stationLimits(m).reduce(function (sum, s) { return sum + s.capacityMW; }, 0);
-    var sustainableStorage = Math.min(STORAGE.maxPowerMW, STORAGE.availableMWh / m.durationHours, m.demandMW);
-    var balancedGeneration = Math.min(m.demandMW, total * 0.8);
-    return [
-      makePlan(m, 'balanced', '均衡协同', '电站按约 80% 容量运行，由储能补足差额。', balancedGeneration, Math.min(sustainableStorage, Math.max(0, m.demandMW - balancedGeneration))),
-      makePlan(m, 'generation', '电站增发', '优先由电站承担需求，保留储能备用。', m.demandMW, 0),
-      makePlan(m, 'storage', '储能支援', '在两小时能量预算内提高储能输出，降低电站供能压力。', Math.max(0, m.demandMW - sustainableStorage), sustainableStorage)
+  function preparePlans(state) {
+    var m = state.mission, cap = totalCapacity(state);
+    var storageMax = Math.max(0, Math.min(state.storage.maxPowerMW, state.storage.availableMWh / m.durationHours, m.demandMW));
+    // Floor at 0.01 MW so rounding cannot exceed the remaining energy budget.
+    storageMax = Math.floor((storageMax + 1e-10) * 100) / 100;
+    var balanced = Math.min(m.demandMW, cap * 0.75);
+    m.plans = [
+      plan(state, 'balanced', '均衡协同', '按有效容量均衡分配，储能补充供能差额。', balanced, Math.min(storageMax, Math.max(0, m.demandMW - balanced))),
+      plan(state, 'generation', '电站增发', '优先使用可用电站容量，保留储能预算。', m.demandMW, 0),
+      plan(state, 'storage', '储能支援', '在本次时段预算内使用储能，减少电站出力。', Math.max(0, m.demandMW - storageMax), storageMax)
     ];
-  }
-  function fingerprint(plan) {
-    return JSON.stringify({ id: plan.id, storageMW: plan.storageMW, stationOutputs: plan.stationOutputs });
-  }
-  function selected(m) {
-    return m.plans.find(function (p) { return p.id === m.selectedPlanId; });
-  }
-  function editable(m) {
-    ensure(m && Array.isArray(m.events), '任务数据无效。');
-    ensure(m.phase !== 'analyzing', '请等待 Agent 分析完成。');
-    ensure(TERMINAL.indexOf(m.phase) === -1, '本次任务已结束，请创建新任务，或触发异常后重新评估。');
-  }
-  function agent(m, id, status, summary) {
-    var item = m.agents.find(function (a) { return a.id === id; });
-    item.status = status;
-    if (summary) item.summary = summary;
-  }
-  function createMission(scenarioId, taskText) {
-    var scenario = SCENARIOS.find(function (s) { return s.id === scenarioId; });
-    ensure(scenario, '未知演示场景。');
-    var text = taskText == null ? scenario.task : String(taskText).trim();
-    ensure(text.length > 0 && text.length <= 2000, '请输入 1 至 2000 字的任务描述。');
-    var m = {
-      id: 'FAS-' + Date.now().toString(36).toUpperCase() + '-' + (++sequence),
-      scenarioId: scenario.id, taskText: text, phase: 'analyzing', step: 0, revision: 1,
-      demandMW: scenario.demandMW, durationHours: scenario.durationHours,
-      mode: 'preset-demo',
-      agents: [
-        { id: 'network', name: '网络 Agent', layer: '网络层', status: 'running', summary: '接收任务并读取所选演示场景。' },
-        { id: 'station', name: '电站 Agent', layer: '电站层', status: 'waiting', summary: '等待核对三座电站的可用容量。' },
-        { id: 'plasma', name: '等离子体 Agent', layer: '子系统层', status: 'waiting', summary: '等待读取预设装置状态。' },
-        { id: 'magnet', name: '磁体 Agent', layer: '子系统层', status: 'waiting', summary: '等待读取预设磁体状态。' },
-        { id: 'thermal', name: '热管理 Agent', layer: '子系统层', status: 'waiting', summary: '等待读取预设热管理状态。' },
-        { id: 'conversion', name: '能源转换 Agent', layer: '子系统层', status: 'waiting', summary: '等待核对预设转换能力。' },
-        { id: 'safety', name: '安全 Agent', layer: '安全校验', status: 'waiting', summary: '等待确定性约束校验。' },
-        { id: 'planner', name: '方案协调 Agent', layer: '任务协调', status: 'waiting', summary: '等待汇总候选方案。' }
-      ],
-      plans: [], selectedPlanId: null, simulation: null, decision: null,
-      faultActive: scenario.id === 'instability', events: []
-    };
-    return emit(m, '任务已接收', '按“' + scenario.name + '”预设场景运行：需求 ' + m.demandMW + ' MW，持续 ' + m.durationHours + ' 小时。输入文本记录为任务说明，不由大模型解析。');
-  }
-  function advance(input) {
-    ensure(input && input.phase === 'analyzing', '当前任务不在分析阶段。');
-    var m = copy(input);
-    m.step += 1;
-    if (m.step === 1) {
-      agent(m, 'network', 'completed', '拆分为电站容量核对、子系统诊断、储能预算和安全校验。');
-      agent(m, 'station', 'running', '读取三座虚拟电站的容量限制。');
-      return emit(m, '网络层完成任务分配', '城市需求 ' + m.demandMW + ' MW；评估窗口 ' + m.durationHours + ' 小时。');
-    }
-    if (m.step === 2) {
-      agent(m, 'station', m.faultActive ? 'warning' : 'completed', m.faultActive ? '二号站功率上限受限至 200 MW；其余两站合计 1000 MW。' : '三座电站合计容量 1520 MW。');
-      ['plasma', 'magnet', 'thermal', 'conversion'].forEach(function (id) { agent(m, id, 'running'); });
-      return emit(m, '电站层返回能力边界', m.faultActive ? '异常场景已启用二号站降额边界。' : '三座虚拟电站处于预设正常状态。', m.faultActive ? 'warning' : 'info');
-    }
-    if (m.step === 3) {
-      agent(m, 'plasma', m.faultActive ? 'warning' : 'completed', m.faultActive ? '演示异常：二号站稳定性下降，要求降额运行。' : '预设状态稳定。');
-      agent(m, 'magnet', 'completed', '预设磁体状态正常，遵守电站功率边界。');
-      agent(m, 'thermal', m.faultActive ? 'warning' : 'completed', m.faultActive ? '保持二号站降额，避免继续使用原负荷方案。' : '预设散热能力满足正常场景。');
-      agent(m, 'conversion', 'completed', '读取演示供能容量；不执行真实装置计算。');
-      agent(m, 'safety', 'running', '检查供需、容量、储能持续时间和演示风险阈值。');
-      return emit(m, '子系统诊断已汇总', m.faultActive ? '异常约束已传递至安全检查与方案生成。' : '各子系统返回正常预设结果。', m.faultActive ? 'warning' : 'info');
-    }
-    if (m.step === 4) {
-      var sustainable = stationLimits(m).reduce(function (sum, s) { return sum + s.capacityMW; }, 0) + Math.min(STORAGE.maxPowerMW, STORAGE.availableMWh / m.durationHours);
-      agent(m, 'safety', sustainable < m.demandMW ? 'warning' : 'completed', '储能可用 480 MWh，两小时持续输出上限 240 MW；总持续供能上限 ' + sustainable + ' MW。');
-      agent(m, 'planner', 'running', '比较均衡协同、电站增发和储能支援三类候选。');
-      return emit(m, '安全边界已确定', '供能上限 ' + sustainable + ' MW；需求 ' + m.demandMW + ' MW。风险指数仅用于演示。', sustainable < m.demandMW ? 'warning' : 'info');
-    }
-    ensure(m.step === 5, '分析步骤无效。');
-    m.plans = makePlans(m);
+    var feasible = m.plans.filter(function (p) { return p.feasible; }).slice().sort(function (a, b) { return a.risk - b.risk || a.storageMW - b.storageMW; });
+    m.recommendedPlanId = feasible.length ? feasible[0].id : null;
+    m.recommendationReason = feasible.length ? '推荐“' + feasible[0].name + '”：通过全部当前演示约束，候选可行方案中风险指数最低（' + feasible[0].risk + '）；风险相同时优先保留储能。仍须仿真和人工批准。' : '当前没有通过全部约束的候选方案。请查看缺口，调整任务或人工接管；系统不会伪称需求已满足。';
+    m.plans.forEach(function (p) { p.recommended = p.id === m.recommendedPlanId; });
     m.phase = 'awaiting_plan';
-    var count = m.plans.filter(function (p) { return p.feasible; }).length;
-    agent(m, 'planner', count ? 'completed' : 'warning', '已生成 3 个候选方案，其中 ' + count + ' 个满足演示约束。');
-    return emit(m, '候选方案已生成', count ? '请选择方案进行简化仿真。仿真通过后仍需人工批准。' : '当前需求无法全部满足，所有候选均有缺口。请驳回任务或人工接管。', count ? 'success' : 'warning');
+    m.step = 4;
   }
-  function selectPlan(input, planId) {
-    editable(input);
-    ensure(input.plans.some(function (p) { return p.id === planId; }), '未找到该候选方案。');
-    var m = copy(input);
-    m.selectedPlanId = planId;
+  function selected(state) { return state.mission.plans.find(function (p) { return p.id === state.mission.selectedPlanId; }); }
+  function editable(state) {
+    ensure(state && state.mission, '请先创建任务或等待遥测触发任务。');
+    ensure(!pendingEmergency(state), '请先知悉紧急告警；知悉不会解除设备隔离。');
+    ensure(state.mission.phase !== 'analyzing', '请等待分析完成。');
+    ensure(FINAL_PHASES.indexOf(state.mission.phase) === -1 && state.mission.phase !== 'emergency_action', '当前任务已结束或处于紧急处置记录，请创建新任务。');
+  }
+  function fingerprint(state, p) {
+    return JSON.stringify({ plan: { id: p.id, stationOutputs: p.stationOutputs, storageMW: p.storageMW }, demandMW: state.mission.demandMW, durationHours: state.mission.durationHours, availableMWh: state.storage.availableMWh, stations: state.stations.map(function (s) { return { id: s.id, status: s.status, metrics: s.metrics, capacityMW: s.capacityMW }; }), thresholds: state.thresholds });
+  }
+  function executionState(state) {
+    return { demandMW: state.demandMW, supplyMW: round(state.stations.reduce(function (sum, s) { return sum + s.powerMW; }, 0) + state.storage.powerMW), storagePowerMW: state.storage.powerMW, storageMWh: state.storage.availableMWh, stationOutputs: state.stations.map(function (s) { return { id: s.id, name: s.name, powerMW: s.powerMW, capacityMW: s.capacityMW }; }) };
+  }
+  function execution(kind, before, state, summary) {
+    var after = executionState(state);
+    return { kind: kind, before: before, after: after, changes: state.stations.map(function (s, i) { return { stationId: s.id, name: s.name, beforeMW: before.stationOutputs[i].powerMW, afterMW: s.powerMW }; }).filter(function (s) { return s.beforeMW !== s.afterMW; }), summary: summary, time: now() };
+  }
+  function invalidate(state) {
+    var m = state.mission;
+    if (!m) return;
+    m.revision = state.revision;
     m.simulation = null;
     m.decision = null;
-    m.phase = 'awaiting_simulation';
-    return emit(m, '已选择“' + selected(m).name + '”', '选择变更后需重新仿真，历史仿真不会用于审批。');
+    m.selectedPlanId = null;
+    if (m.phase === 'emergency_action' || FINAL_PHASES.indexOf(m.phase) !== -1) return;
+    if (m.phase === 'analyzing') { m.step = 0; m.plans = []; m.recommendedPlanId = null; m.recommendationReason = ''; return; }
+    preparePlans(state);
+  }
+
+  function createSystem(count) {
+    if (count === undefined) count = 6;
+    ensure(Number.isInteger(count) && (count === 3 || count >= 5 && count <= 10), '电站数量须为 3 或 5 至 10 的整数。');
+    var stations = Array.from({ length: count }, function (_, i) {
+      var type = DEVICE_TYPES[i % DEVICE_TYPES.length], cap = [600, 520, 400][i % 3];
+      return { id: 'station-' + (i + 1), name: '聚变电站 ' + String(i + 1).padStart(2, '0'), type: type.id, typeLabel: type.label, capacityMW: cap, powerMW: round(cap * 0.65), status: 'online', metrics: { instability: 18 + i % 3 * 3, wallDamage: 8 + i % 4 * 2 } };
+    });
+    var state = { revision: 1, stations: stations, demandMW: round(stations.reduce(function (sum, s) { return sum + s.powerMW; }, 0)), storage: { powerMW: 0, availableMWh: count * 160, maxPowerMW: count * 80 }, thresholds: { warning: 60, critical: 85, demandWarningRatio: 1.1, demandCriticalRatio: 1.3 }, monitoring: true, mission: null, alerts: [], events: [] };
+    return event(state, '网络监测已启动', count + ' 座虚拟电站持续接收示例遥测；装置类型仅分类，指标与容量均为演示值。', 'success');
+  }
+  function startMission(input, options) {
+    keysOnly(options, ['taskText', 'demandMW', 'durationHours'], '任务参数');
+    ensure(typeof options.taskText === 'string' && options.taskText.trim().length > 0 && options.taskText.length <= 2000, '任务说明须为 1 至 2000 字。');
+    ensure(finite(options.demandMW) && options.demandMW > 0 && options.demandMW <= 100000, '需求功率须大于 0 且不超过 100000 MW。');
+    ensure(finite(options.durationHours) && options.durationHours > 0 && options.durationHours <= 24, '评估时长须大于 0 且不超过 24 小时。');
+    ensure(!pendingEmergency(input), '请先知悉紧急告警；设备隔离仍需通过重置网络解除。');
+    var s = copy(input);
+    s.mission = makeMission(s, 'human', options.taskText.trim(), options.demandMW, options.durationHours);
+    return event(s, '人工任务已接收', '需求 ' + options.demandMW + ' MW，时长 ' + options.durationHours + ' 小时；现有出力保持不变，批准后才执行。');
+  }
+  function advance(input) {
+    ensure(input.mission && input.mission.phase === 'analyzing', '当前没有待推进的分析任务。');
+    ensure(!pendingEmergency(input), '紧急告警需要先知悉。');
+    var s = copy(input), m = s.mission;
+    m.step += 1;
+    if (m.step === 1) return event(s, '网络层已拆分任务', '核对 ' + s.stations.length + ' 座电站、储能预算和城市需求。');
+    if (m.step === 2) return event(s, '电站与子系统状态已汇总', '当前总有效容量 ' + totalCapacity(s) + ' MW；预警站采用示例降额规则，隔离站不参与供能。');
+    if (m.step === 3) return event(s, '安全边界已计算', '储能可用 ' + s.storage.availableMWh + ' MWh；功率、持续时长和风险由确定性演示程序校验。');
+    ensure(m.step === 4, '分析步骤无效。');
+    preparePlans(s);
+    return event(s, '候选方案与推荐已生成', m.recommendationReason, m.recommendedPlanId ? 'success' : 'warning');
+  }
+  function selectPlan(input, id) {
+    editable(input);
+    ensure(input.mission.plans.some(function (p) { return p.id === id; }), '未找到该方案。');
+    var s = copy(input), m = s.mission;
+    m.selectedPlanId = id; m.simulation = null; m.decision = null; m.phase = 'awaiting_simulation';
+    return event(s, '方案已选择', '已选择“' + selected(s).name + '”，需对当前状态 v' + s.revision + ' 重新仿真。');
   }
   function simulate(input) {
     editable(input);
-    ensure(input.selectedPlanId, '请先选择一个方案。');
-    var m = copy(input);
-    var plan = selected(m);
-    ensure(plan, '所选方案不存在。');
-    var result = assess(m, plan);
-    result.revision = m.revision;
-    result.planId = plan.id;
-    result.planFingerprint = fingerprint(plan);
-    result.series = [0, 0.5, 1, 1.5, 2].map(function (fraction) {
-      return { time: fraction / 2 * m.durationHours, demandMW: m.demandMW, supplyMW: result.supplyMW, risk: result.risk };
-    });
-    m.simulation = result;
-    m.phase = result.passed ? 'awaiting_approval' : 'blocked';
-    agent(m, 'safety', result.passed ? 'completed' : 'warning', '状态 v' + m.revision + (result.passed ? ' 的全部演示约束检查通过；当前方案可提交人工审批。' : ' 的演示约束检查未通过；当前方案禁止批准。'));
-    agent(m, 'planner', result.passed ? 'completed' : 'warning', result.passed ? '“' + plan.name + '”已通过当前版本仿真，等待人工审批。' : '“' + plan.name + '”检查未通过，请换选方案、驳回任务或人工接管。');
-    return emit(m, result.passed ? '简化仿真通过' : '简化仿真未通过', result.passed ? '全部演示约束通过，等待人类审批；当前未执行任何方案。' : result.checks.filter(function (c) { return !c.passed; }).map(function (c) { return c.name + '：' + c.detail; }).join('；'), result.passed ? 'success' : 'warning');
+    ensure(input.mission.selectedPlanId && selected(input), '请先选择方案。');
+    var s = copy(input), m = s.mission, p = selected(s), result = evaluate(s, p);
+    result.revision = s.revision; result.planId = p.id; result.planFingerprint = fingerprint(s, p);
+    m.simulation = result; m.phase = result.passed ? 'awaiting_approval' : 'blocked';
+    return event(s, result.passed ? '当前版本仿真通过' : '当前版本仿真未通过', result.passed ? '方案尚未执行，等待人类批准。' : result.checks.filter(function (c) { return !c.passed; }).map(function (c) { return c.name + '：' + c.detail; }).join('；'), result.passed ? 'success' : 'warning');
   }
   function decide(input, action, note) {
     editable(input);
-    ensure(['approve', 'reject', 'takeover'].indexOf(action) !== -1, '未知审批操作。');
+    ensure(['approve', 'reject', 'takeover'].indexOf(action) !== -1, '未知决策操作。');
+    var p = selected(input);
     if (action === 'approve') {
-      var plan = selected(input);
-      ensure(input.phase === 'awaiting_approval' && input.simulation && input.simulation.passed, '方案必须先通过仿真才能批准。');
-      ensure(plan && plan.feasible && input.simulation.revision === input.revision && input.simulation.planId === plan.id && input.simulation.planFingerprint === fingerprint(plan), '方案或状态已变化，请重新选择方案并仿真。');
-      ensure(assess(input, plan).passed, '当前方案不满足安全约束，不能批准。');
+      var m0 = input.mission, sim = m0.simulation;
+      ensure(m0.phase === 'awaiting_approval' && sim && sim.passed && p && p.feasible, '方案必须先通过当前版本仿真才能批准。');
+      ensure(m0.revision === input.revision && sim.revision === input.revision && sim.planId === p.id && sim.planFingerprint === fingerprint(input, p), '状态或方案已变化，旧仿真不可用于审批。');
+      ensure(evaluate(input, p).passed, '当前方案不满足约束，禁止执行。');
     }
-    var m = copy(input);
+    var s = copy(input), m = s.mission;
     m.decision = { action: action, note: String(note || '').trim().slice(0, 2000), time: now() };
-    m.phase = { approve: 'approved', reject: 'rejected', takeover: 'taken_over' }[action];
-    var titles = { approve: '人工已批准演示方案', reject: '人工已驳回任务', takeover: '人工已接管任务' };
-    var detail = { approve: '记录审批结果，仅更新演示状态，不向真实设备发出指令。', reject: '任务结束，未执行候选方案。可创建新任务调整需求。', takeover: '自动流程停止，后续处置交由人类。演示未连接真实控制系统。' }[action];
-    agent(m, 'planner', 'completed', titles[action] + '。' + detail);
-    return emit(m, titles[action], detail + (m.decision.note ? ' 审批说明：' + m.decision.note : ''), action === 'approve' ? 'success' : 'warning');
+    if (action !== 'approve') {
+      m.phase = action === 'reject' ? 'rejected' : 'taken_over';
+      return event(s, action === 'reject' ? '人工已驳回任务' : '人工已接管任务', '电站出力和储能预算保持不变。' + (m.decision.note ? ' 说明：' + m.decision.note : ''), 'warning');
+    }
+    var before = executionState(s), chosen = selected(s), result = evaluate(s, chosen);
+    s.stations.forEach(function (station, i) { station.powerMW = chosen.stationOutputs[i].powerMW; });
+    s.storage.powerMW = chosen.storageMW;
+    s.storage.availableMWh = round(Math.max(0, s.storage.availableMWh - result.storageUsedMWh));
+    s.demandMW = m.demandMW;
+    m.phase = 'executed';
+    m.execution = execution('approved', before, s, '人类批准后已更新模拟出力，并扣除本次 ' + m.durationHours + ' 小时储能预算 ' + result.storageUsedMWh + ' MWh。此操作不连接真实设备。');
+    return event(s, '人工批准，模拟调度已执行', m.execution.summary, 'success');
   }
-  function injectFault(input) {
-    ensure(input && input.phase !== 'analyzing' && input.plans.length > 0, '请先完成 Agent 分析，再触发异常。');
-    ensure(!input.faultActive, '当前任务已处于异常场景。');
-    var m = copy(input);
-    m.faultActive = true;
-    m.revision += 1;
-    m.selectedPlanId = null;
-    m.simulation = null;
-    m.decision = null;
-    m.plans = makePlans(m);
-    m.phase = 'awaiting_plan';
-    agent(m, 'station', 'warning', '二号站功率上限由 520 MW 降至 200 MW。');
-    agent(m, 'plasma', 'warning', '已触发预设稳定性异常，要求二号站降额。');
-    agent(m, 'thermal', 'warning', '原负荷方案需重新评估。');
-    agent(m, 'safety', 'warning', '状态版本更新，原仿真和审批均已失效。');
-    agent(m, 'planner', 'completed', '已按新边界重新生成候选方案，请重新选择并仿真。');
-    return emit(m, '异常触发，旧审批失效', '二号站容量降至 200 MW；状态版本更新为 v' + m.revision + '。原选择、仿真和审批全部清空，必须重新验证。', 'warning');
+  function validatePayload(input, payload) {
+    keysOnly(payload, ['eventId', 'stationId', 'metrics', 'gridDemandMW'], '遥测消息');
+    ensure(typeof payload.eventId === 'string' && payload.eventId.trim().length > 0 && payload.eventId.length <= 160, '遥测 eventId 须为 1 至 160 字的字符串。');
+    ensure(!input.events.some(function (e) { return e.id === 'telemetry:' + payload.eventId; }), '重复遥测 eventId，消息已处理。');
+    if (Object.prototype.hasOwnProperty.call(payload, 'stationId')) ensure(typeof payload.stationId === 'string' && input.stations.some(function (s) { return s.id === payload.stationId; }), '遥测 stationId 不存在。');
+    var metricCount = 0;
+    if (Object.prototype.hasOwnProperty.call(payload, 'metrics')) {
+      keysOnly(payload.metrics, ['instability', 'wallDamage'], '遥测指标');
+      metricCount = Object.keys(payload.metrics).length;
+      ensure(metricCount > 0, '遥测 metrics 不能为空。');
+      ensure(typeof payload.stationId === 'string', '设备指标必须提供 stationId。');
+      Object.keys(payload.metrics).forEach(function (key) { ensure(finite(payload.metrics[key]) && payload.metrics[key] >= 0 && payload.metrics[key] <= 100, '设备指标须为 0 至 100 的有限数值。'); });
+    }
+    if (Object.prototype.hasOwnProperty.call(payload, 'gridDemandMW')) ensure(finite(payload.gridDemandMW) && payload.gridDemandMW >= 0 && payload.gridDemandMW <= 100000, '电网需求须为 0 至 100000 的有限数值。');
+    ensure(metricCount > 0 || Object.prototype.hasOwnProperty.call(payload, 'gridDemandMW'), '遥测消息至少包含一项设备指标或电网需求。');
+  }
+  function ingestTelemetry(input, payload) {
+    validatePayload(input, payload);
+    var s = copy(input), before = executionState(input), notifications = [], criticalStation = false;
+    s.revision += 1;
+    if (payload.metrics) {
+      var station = s.stations.find(function (x) { return x.id === payload.stationId; });
+      // Partial telemetry updates retain other known indicators. Reassess that
+      // complete state so a previously reported indicator cannot evade a newly
+      // configured threshold merely by being omitted from the next packet.
+      // Already isolated devices only create fresh alerts for supplied metrics;
+      // a benign update must not replace an existing emergency audit record.
+      var keysToCheck = station.status === 'isolated' ? Object.keys(payload.metrics) : Object.keys(station.metrics);
+      Object.keys(payload.metrics).forEach(function (key) { station.metrics[key] = payload.metrics[key]; });
+      keysToCheck.forEach(function (key) {
+        var value = station.metrics[key];
+        if (value >= s.thresholds.warning) {
+          var level = value >= s.thresholds.critical ? 'critical' : 'warning';
+          if (level === 'critical') criticalStation = true;
+          notifications.push({ id: 'alert:' + payload.eventId + ':' + key, level: level, title: station.name + (level === 'critical' ? '危险告警' : '预警'), detail: (key === 'instability' ? '不稳定性' : '壁面损伤') + '示例指标为 ' + value + ' / 100。', stationId: station.id, metric: key, value: value, threshold: level === 'critical' ? s.thresholds.critical : s.thresholds.warning, acknowledged: false });
+        }
+      });
+      station.status = statusFor(station, s.thresholds);
+    }
+    if (Object.prototype.hasOwnProperty.call(payload, 'gridDemandMW')) {
+      var oldDemand = input.demandMW, demand = payload.gridDemandMW;
+      var warningValue = oldDemand * s.thresholds.demandWarningRatio, criticalValue = oldDemand * s.thresholds.demandCriticalRatio;
+      s.demandMW = demand;
+      if (demand > oldDemand && demand + 1e-9 >= warningValue) {
+        var level = demand + 1e-9 >= criticalValue ? 'critical' : 'warning';
+        notifications.push({ id: 'alert:' + payload.eventId + ':gridDemandMW', level: level, title: level === 'critical' ? '电网需求危险告警' : '电网需求预警', detail: '需求由 ' + oldDemand + ' MW 增至 ' + demand + ' MW；按消息到达前需求比较。', stationId: null, metric: 'gridDemandMW', value: demand, threshold: level === 'critical' ? criticalValue : warningValue, acknowledged: false });
+      }
+    }
+    invalidate(s);
+    var hasCritical = notifications.some(function (a) { return a.level === 'critical'; });
+    if (hasCritical) {
+      if (criticalStation) {
+        var affected = s.stations.find(function (x) { return x.id === payload.stationId; });
+        affected.powerMW = 0; affected.status = 'isolated';
+      }
+      s.mission = makeMission(s, 'telemetry', '遥测触发预授权紧急处置；先隔离危险设备，再向人类报告。', s.demandMW, 2);
+      s.mission.phase = 'emergency_action';
+      var gap = round(Math.max(0, s.demandMW - executionState(s).supplyMW));
+      var summary = (criticalStation ? '已立即将危险设备模拟出力置零并锁定隔离。' : '已记录电网紧急处置：保持现有安全出力，未擅自宣称已增供。') + ' 当前供能缺口 ' + gap + ' MW。需人类知悉；知悉不会恢复设备或自动执行增供方案。';
+      s.mission.execution = execution('emergency', before, s, summary);
+      event(s, '预授权紧急处置已执行', summary, 'critical');
+      s.alerts = s.alerts.concat(notifications);
+      return event(s, '紧急处置后已上报告警', notifications.map(function (a) { return a.title + '：' + a.detail; }).join(' '), 'critical', 'telemetry:' + payload.eventId);
+    }
+    s.alerts = s.alerts.concat(notifications);
+    if (notifications.length && !pendingEmergency(s)) {
+      s.mission = makeMission(s, 'telemetry', '监测预警主动触发：' + notifications.map(function (a) { return a.title; }).join('、') + '。请评估降额与供能调整。', s.demandMW, 2);
+      preparePlans(s);
+      return event(s, '预警已主动上报并生成方案', '无需人工启动任务；当前出力保持不变。' + s.mission.recommendationReason, 'warning', 'telemetry:' + payload.eventId);
+    }
+    return event(s, notifications.length ? '新增预警已记录，紧急锁定保持' : '正常遥测已更新', pendingEmergency(s) ? '既有紧急事项仍待知悉，设备隔离与紧急执行记录保持。' : '遥测版本更新为 v' + s.revision + '；旧仿真失效。未自动改变设备出力或新建调度任务。', notifications.length ? 'warning' : 'info', 'telemetry:' + payload.eventId);
+  }
+  function configureThresholds(input, config) {
+    keysOnly(config, ['warning', 'critical', 'demandWarningRatio', 'demandCriticalRatio'], '阈值配置');
+    ensure(Object.keys(config).length > 0, '阈值配置不能为空。');
+    ensure(!criticalLock(input), '发生过紧急告警的网络已锁定规则；知悉不会解除锁定，请重置网络后修改。');
+    var merged = Object.assign({}, input.thresholds, config);
+    ensure(finite(merged.warning) && finite(merged.critical) && merged.warning >= 0 && merged.critical <= 100 && merged.warning < merged.critical, '设备阈值须满足 0 ≤ 预警 < 危险 ≤ 100。');
+    ensure(finite(merged.demandWarningRatio) && finite(merged.demandCriticalRatio) && merged.demandWarningRatio > 1 && merged.demandWarningRatio < merged.demandCriticalRatio, '需求倍率须满足 1 < 预警倍率 < 危险倍率。');
+    var s = copy(input); s.thresholds = merged; s.revision += 1;
+    s.stations.forEach(function (station) { station.status = statusFor(station, merged); });
+    invalidate(s);
+    return event(s, '演示阈值已更新', '规则版本 v' + s.revision + '；旧验证与待审批已失效。新告警按后续到达的遥测消息判定。');
+  }
+  function acknowledgeEmergency(input, note) {
+    ensure(pendingEmergency(input), '当前没有待知悉的紧急告警。');
+    var s = copy(input);
+    s.alerts.forEach(function (a) { if (a.level === 'critical') a.acknowledged = true; });
+    return event(s, '人类已知悉紧急处置', '仅标记知悉，不执行方案，不解除设备隔离或规则锁定。' + (note ? ' 说明：' + String(note).trim().slice(0, 2000) : ''), 'warning');
   }
 
-  return Object.freeze({ SCENARIOS: SCENARIOS, STORAGE: STORAGE, createMission: createMission, advance: advance, selectPlan: selectPlan, simulate: simulate, decide: decide, injectFault: injectFault });
+  function getSchema() {
+    return {
+      version: 'fas-mission-demo/2.0', deviceTypes: copy(DEVICE_TYPES), stationStatus: ['online', 'warning', 'isolated'],
+      missionPhases: ['analyzing', 'awaiting_plan', 'awaiting_simulation', 'awaiting_approval', 'blocked', 'executed', 'rejected', 'taken_over', 'emergency_action'],
+      telemetry: { eventId: 'required unique nonempty string, max 160', stationId: 'required for metrics; existing station id', metrics: { instability: 'optional finite number 0..100', wallDamage: 'optional finite number 0..100' }, gridDemandMW: 'optional finite number 0..100000' },
+      rules: ['Unknown telemetry fields are rejected.', 'At least one metric or gridDemandMW is required.', 'Warning derating is fictional: 65% capacity.', 'Critical isolation and rule locks last until createSystem.', 'Threshold changes apply alert classification to subsequent telemetry.', 'Approval consumes the planned duration energy budget.', 'Task text is recorded; numeric inputs drive the deterministic demo.'],
+      sampleState: createSystem(3)
+    };
+  }
+  return Object.freeze({ DEVICE_TYPES: DEVICE_TYPES, createSystem: createSystem, startMission: startMission, advance: advance, selectPlan: selectPlan, simulate: simulate, decide: decide, ingestTelemetry: ingestTelemetry, configureThresholds: configureThresholds, acknowledgeEmergency: acknowledgeEmergency, getSchema: getSchema });
 });
