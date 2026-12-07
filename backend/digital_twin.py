@@ -1,0 +1,325 @@
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import json
+from os import environ
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import Lock
+from time import monotonic
+from typing import Annotated, Any, Literal
+
+import anyio
+from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+
+from .plasma import EQUILIBRIUM_FILES, STATIC, PlasmaInputs, calculate_outputs, equilibrium_volumes
+from .tokamak_pulse import TokamakPulse, idle_state
+
+
+router = APIRouter(prefix="/api/digital-twin")
+DeviceType = Literal["tokamak", "stellarator", "frc"]
+DEVICE_TYPES = {
+    "tokamak": {"label": "托卡马克", "model": "mast", "description": "MAST 脉冲工况"},
+    "stellarator": {"label": "仿星器", "model": "w7x", "description": "W7-X 稳态工况"},
+    "frc": {"label": "场反位形", "model": "solovev", "description": "Solov’ev 稳态工况"},
+}
+PRESET = PlasmaInputs(fuel="dt", te=8, ti=15, ne=12)
+REGISTRY_FILE = Path(environ.get("FAS_DEVICE_REGISTRY", Path(__file__).resolve().parents[1] / ".fas-devices.json"))
+SAMPLE_INTERVAL_SECONDS = 0.5
+
+
+class DeviceCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: DeviceType
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)] | None = None
+    inputs: dict[str, Any] = Field(default_factory=dict)
+
+
+def custom_device(device_id: str, registration: DeviceCreate):
+    kind = DEVICE_TYPES[registration.type]
+    return {
+        "name": registration.name or f"{kind['label']} {device_id.rsplit('-', 1)[1]}",
+        "type": registration.type,
+        "type_label": kind["label"],
+        "model": kind["model"],
+        "description": kind["description"],
+        "defaults": PlasmaInputs.model_validate(PRESET.model_dump() | registration.inputs).model_dump(),
+    }
+
+
+def load_registrations():
+    try:
+        with REGISTRY_FILE.open(encoding="utf-8") as file:
+            return {key: DeviceCreate.model_validate(value) for key, value in json.load(file).items()}
+    except FileNotFoundError:
+        return {}
+
+
+def save_registrations(registrations):
+    REGISTRY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=REGISTRY_FILE.parent, delete=False) as file:
+            temporary = Path(file.name)
+            json.dump({key: value.model_dump() for key, value in registrations.items()}, file, ensure_ascii=False, indent=2)
+            file.write("\n")
+        temporary.replace(REGISTRY_FILE)
+    finally:
+        if temporary:
+            temporary.unlink(missing_ok=True)
+
+DEVICES = {
+    "tokamak-01": {
+        "name": "托卡马克 01", "type": "tokamak", "type_label": "托卡马克",
+        "model": "mast", "description": "D–T 基准演示工况",
+        "defaults": {"fuel": "dt", "te": 8.0, "ti": 15.0, "ne": 12.0},
+    },
+    "tokamak-02": {
+        "name": "托卡马克 02", "type": "tokamak", "type_label": "托卡马克",
+        "model": "mast", "description": "D–³He 高离子温度演示工况",
+        "defaults": {"fuel": "dhe3", "te": 10.0, "ti": 35.0, "ne": 16.0},
+    },
+    "stellarator-01": {
+        "name": "仿星器 01", "type": "stellarator", "type_label": "仿星器",
+        "model": "w7x", "description": "W7-X 五场周期 · D–T 演示工况",
+        "defaults": {"fuel": "dt", "te": 8.0, "ti": 15.0, "ne": 12.0},
+    },
+    "frc-01": {
+        "name": "场反位形 01", "type": "frc", "type_label": "场反位形",
+        "model": "solovev", "description": "C-2W 尺度 · D–T 演示工况",
+        "defaults": {"fuel": "dt", "te": 8.0, "ti": 15.0, "ne": 12.0},
+    },
+}
+registrations = load_registrations()
+DEVICES.update({key: custom_device(key, value) for key, value in registrations.items()})
+
+
+def utc_timestamp():
+    return datetime.now(timezone.utc).isoformat()
+
+
+@dataclass
+class DeviceState:
+    inputs: PlasmaInputs
+    revision: int = 0
+    updated_at: str = field(default_factory=utc_timestamp)
+    pulse: TokamakPulse | None = None
+    demo_run_id: str | None = None
+    demo_cycle: int = 0
+    demo_fault: bool = False
+
+    def record_change(self):
+        self.revision += 1
+        self.updated_at = utc_timestamp()
+
+
+states: dict[str, DeviceState] = {}
+state_lock = Lock()
+
+
+def device_metadata(device_id):
+    device = DEVICES.get(device_id)
+    if device is None:
+        raise HTTPException(404, "Unknown fusion device")
+    path = f"/api/digital-twin/devices/{device_id}"
+    equilibrium = EQUILIBRIUM_FILES.get(device["model"])
+    return {
+        "id": device_id, **{key: value for key, value in device.items() if key != "defaults"},
+        "state_url": path, "stream_url": f"{path}/stream",
+        "agent_url": f"/api/device-agents/{device_id}",
+        "geometry_url": f"/static/{equilibrium.relative_to(STATIC).as_posix()}" if equilibrium else None,
+    }
+
+
+def get_ready_device(device_id):
+    device = device_metadata(device_id)
+    if device["model"] is None:
+        raise HTTPException(409, "The device model is not available")
+    return device
+
+
+def snapshot(device, state: DeviceState, now: float):
+    volumes = equilibrium_volumes(device["model"])
+    result = {
+        "device": device,
+        "revision": state.revision,
+        "updated_at": state.updated_at,
+        "inputs": state.inputs.model_dump(),
+    }
+    if device["type"] == "tokamak":
+        outputs, pulse = state.pulse.observe(now, volumes) if state.pulse else idle_state(state.inputs.fuel, volumes)
+        if state.demo_run_id:
+            pulse.update(can_start=False, can_stop=False)
+        result["pulse"] = pulse
+    else:
+        outputs = calculate_outputs(state.inputs, volumes)
+    result["outputs"] = outputs
+    if state.demo_run_id:
+        result["demo"] = {"run_id": state.demo_run_id, "cycle": state.demo_cycle, "fault": state.demo_fault}
+    return result
+
+
+def current_state(device):
+    device_id = device["id"]
+    if device_id not in states:
+        defaults = PlasmaInputs(**DEVICES[device_id]["defaults"])
+        states[device_id] = DeviceState(defaults)
+    return states[device_id]
+
+
+@router.get("/device-types")
+def device_types():
+    parameters = PlasmaInputs.model_json_schema()["properties"]
+    return [
+        {"type": device_type, **kind, "defaults": PRESET.model_dump(),
+         "parameters": parameters}
+        for device_type, kind in DEVICE_TYPES.items()
+    ]
+
+
+@router.get("/devices")
+def list_devices():
+    with state_lock:
+        return [device_metadata(device_id) for device_id in DEVICES]
+
+
+def input_validation_error(error: ValidationError, *path: str):
+    return RequestValidationError([
+        {**issue, "loc": ("body", *path, *issue["loc"])}
+        for issue in error.errors(include_context=False, include_input=False, include_url=False)
+    ])
+
+
+@router.post("/devices", status_code=201)
+def create_device(registration: DeviceCreate):
+    with state_lock:
+        sequence = 1
+        while (device_id := f"{registration.type}-{sequence:02d}") in DEVICES:
+            sequence += 1
+        try:
+            device = custom_device(device_id, registration)
+        except ValidationError as error:
+            raise input_validation_error(error, "inputs") from error
+        registration = registration.model_copy(update={"inputs": device["defaults"]})
+        try:
+            save_registrations(registrations | {device_id: registration})
+        except OSError as error:
+            raise HTTPException(503, "Could not save the device registry") from error
+        registrations[device_id] = registration
+        DEVICES[device_id] = device
+        metadata = device_metadata(device_id)
+        return snapshot(metadata, current_state(metadata), monotonic())
+
+
+def telemetry_device(device, state: DeviceState, now: float, sampled_at: str):
+    frame = snapshot(device, state, now)
+    pulse = frame.pop("pulse", None)
+    phase = pulse["phase"] if pulse else "steady"
+    return {
+        **frame,
+        "sampled_at": sampled_at,
+        "time_basis": "demo_seconds",
+        "phase": "protected" if state.demo_fault and phase == "complete" else phase,
+        "actual_inputs": pulse["actual_inputs"] if pulse else frame["inputs"],
+        "pulse": {key: value for key, value in pulse.items() if key != "power_history"} if pulse else None,
+    }
+
+
+def telemetry_frames(now: float, sampled_at: str):
+    for key in DEVICES:
+        if DEVICES[key]["model"] is not None:
+            device = device_metadata(key)
+            yield telemetry_device(device, current_state(device), now, sampled_at)
+
+
+def sample_telemetry(device_id: str | None):
+    with state_lock:
+        now, sampled_at = monotonic(), utc_timestamp()
+        if device_id is not None:
+            device = get_ready_device(device_id)
+            return telemetry_device(device, current_state(device), now, sampled_at)
+        return {"sampled_at": sampled_at, "time_basis": "demo_seconds", "devices": list(telemetry_frames(now, sampled_at))}
+
+
+def telemetry_stream(request: Request, device_id: str | None):
+    async def events():
+        while not await request.is_disconnected():
+            frame = await anyio.to_thread.run_sync(sample_telemetry, device_id)
+            yield "event: telemetry\ndata: " + json.dumps(frame, ensure_ascii=False) + "\n\n"
+            await anyio.sleep(SAMPLE_INTERVAL_SECONDS)
+
+    return StreamingResponse(
+        events(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/telemetry")
+def read_telemetry():
+    return sample_telemetry(None)
+
+
+@router.get("/telemetry/stream")
+async def stream_telemetry(request: Request):
+    return telemetry_stream(request, None)
+
+
+@router.get("/devices/{device_id}")
+def read_state(device_id: str):
+    device = get_ready_device(device_id)
+    with state_lock:
+        return snapshot(device, current_state(device), monotonic())
+
+
+@router.get("/devices/{device_id}/stream")
+async def stream_device(device_id: str, request: Request):
+    get_ready_device(device_id)
+    return telemetry_stream(request, device_id)
+
+
+@router.patch("/devices/{device_id}/inputs")
+def update_inputs(device_id: str, changes: Annotated[dict[str, Any], Body(min_length=1)]):
+    device = get_ready_device(device_id)
+    with state_lock:
+        state = current_state(device)
+        try:
+            inputs = PlasmaInputs.model_validate(state.inputs.model_dump() | changes)
+        except ValidationError as error:
+            raise input_validation_error(error) from error
+        now = monotonic()
+        if state.pulse:
+            elapsed = state.pulse.elapsed(now)
+            if elapsed < state.pulse.plasma_end and inputs.fuel != state.inputs.fuel:
+                raise HTTPException(409, "Fuel can be changed after the plasma pulse ends")
+            if elapsed < state.pulse.shutdown_at and inputs != state.inputs:
+                state.pulse.retarget(elapsed, inputs)
+        state.inputs = inputs
+        state.record_change()
+        return snapshot(device, state, now)
+
+
+@router.post("/devices/{device_id}/pulse/{action}")
+def command_pulse(device_id: str, action: Literal["start", "stop"]):
+    device = get_ready_device(device_id)
+    if device["type"] != "tokamak":
+        raise HTTPException(409, "Pulse control is available for tokamak devices")
+    with state_lock:
+        state = current_state(device)
+        if state.demo_run_id:
+            raise HTTPException(409, "The system demo controls this device's pulse")
+        now = monotonic()
+        pulse = state.pulse
+        elapsed = pulse.elapsed(now) if pulse else 0.0
+        if action == "start":
+            if pulse and elapsed < pulse.duration:
+                raise HTTPException(409, "The pulse or cooldown is in progress")
+            state.pulse = TokamakPulse.start(now, state.inputs)
+        else:
+            if pulse is None or elapsed >= pulse.shutdown_at:
+                raise HTTPException(409, "The device is not ramping up or in flat top")
+            pulse.shutdown_at = elapsed
+        state.record_change()
+        return snapshot(device, state, now)

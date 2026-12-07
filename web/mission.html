@@ -1,52 +1,115 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="FAS 聚变能源管理平台 AI Mission 独立交互演示。任务输入、Agent 协作、方案验证与人工审批。">
-  <title>FAS · AI Mission</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="由数字孪生实时数据驱动的装置 Agent 监控。">
+  <title>AI Mission · FAS</title>
   <link rel="stylesheet" href="/static/mission/styles.css">
+  <script type="module" src="/static/mission/device-agents.js"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳至主要内容</a>
   <aside class="sidebar">
-    <div class="brand"><span class="brand-mark" aria-hidden="true">✳</span><div><strong>FAS<span class="brand-period">.</span></strong><small>FUSION AUTOMATION</small></div></div>
-    <div class="nav-caption">WORKSPACE / 工作空间</div>
-    <nav aria-label="主导航">
-      <button class="nav-item active" data-view="mission" aria-current="page"><span aria-hidden="true">◎</span>任务控制台<small>AI MISSION</small></button>
-      <button class="nav-item" data-view="replay"><span aria-hidden="true">◷</span>决策回放<small>REPLAY</small></button>
-      <button class="nav-item" data-view="guide"><span aria-hidden="true">▤</span>演示说明<small>GUIDE</small></button>
+    <a class="brand" href="/" aria-label="FAS 首页"><span class="brand-mark" aria-hidden="true">✳</span><strong>FAS<span>.</span><small>FUSION AUTOMATION</small></strong></a>
+    <nav aria-label="AI Mission 导航">
+      <button class="nav-item" type="button" data-view="live" aria-current="page">实时协作</button>
+      <button class="nav-item" type="button" data-view="replay">决策回放</button>
+      <button class="nav-item" type="button" data-view="guide">演示说明</button>
     </nav>
-    <div class="sidebar-network"><div class="nav-caption">演示网络</div><div><i class="signal"></i> 曦光一号 <span>在线</span></div><div><i class="signal"></i> 极光二号 <span id="side-station2">在线</span></div><div><i class="signal"></i> 新星三号 <span>在线</span></div><div class="sidebar-divider"></div><p>3 座虚拟电站<br>1 组储能设施 · 1 个城市负荷</p></div>
-    <div class="sidebar-bottom"><span class="demo-pill">DEMO / 模拟模式</span><p>预设 Agent 流程与演示数据<br>不连接真实设备或大模型</p><span class="version">FAS WORKSPACE · V1.0</span></div>
+    <section class="sidebar-devices" aria-labelledby="sidebar-title">
+      <h2 id="sidebar-title">数字孪生装置</h2>
+      <ul id="sidebar-devices"></ul>
+    </section>
+    <a class="sidebar-link" href="/digital-twin">管理数字孪生</a>
   </aside>
   <div class="workspace">
-    <header class="topbar"><div class="breadcrumb"><a href="/">FAS 首页</a> <span>/</span> <strong id="breadcrumb-view">AI Mission</strong></div><div class="topbar-status"><span class="status-light"></span>本地演示<span class="avatar" title="人类监督者">人</span></div></header>
+    <header class="topbar">
+      <nav aria-label="当前位置"><a href="/">FAS 首页</a><span aria-hidden="true">/</span><a href="/mission">AI Mission</a><span aria-hidden="true">/</span><strong id="mission-breadcrumb">实时协作</strong></nav>
+      <span class="mode-label">本地演示</span>
+    </header>
     <main id="main" tabindex="-1">
-      <section id="view-mission" class="view">
-        <div class="page-heading"><div><div class="eyebrow">HUMAN + AGENT COLLABORATION</div><h1>AI Mission<span class="heading-tag">任务控制台</span></h1><p>从任务输入到人工决策，查看每一步协作与验证。</p></div><button id="export-btn" class="button button-quiet" disabled><span aria-hidden="true">↧</span> 导出任务记录</button></div>
-        <div class="metrics" id="metrics"></div>
-        <div class="launch-grid">
-          <section class="panel composer"><div class="section-top"><h2>创建调度任务</h2><span class="micro">MISSION INPUT</span></div><p class="field-help">选择一个演示场景，再写下你的任务。</p><div id="scenario-options" class="scenario-options" role="group" aria-label="演示场景"></div><label for="task-input" class="field-label">任务描述</label><textarea id="task-input" rows="3" maxlength="600" placeholder="描述希望完成的能源调度任务…"></textarea><div class="input-meta"><span>按选中场景执行预设流程；输入文字保留在记录中。</span><span id="char-count">0/600</span></div><div class="composer-actions"><button id="run-btn" class="button button-primary"><span aria-hidden="true">▶</span> 启动 Agent 协作</button><button id="reset-btn" class="button button-quiet">重置</button><span id="run-status" role="status" aria-live="polite">等待任务</span></div></section>
-          <section class="panel network-panel"><div class="section-top"><h2>能源网络概览</h2><span class="micro">VIRTUAL NETWORK</span></div><div id="network-graphic"></div><div class="network-legend"><span><i class="legend-line"></i>供能链路</span><span><i class="legend-line storage"></i>储能支援</span><span>示意网络 · MW</span></div></section>
+      <p id="live-error" class="warning" role="status" hidden></p>
+      <section id="view-live" aria-labelledby="mission-title">
+        <div class="page-heading">
+          <div><h1 id="mission-title">AI Mission <span>实时协作</span></h1><p>查看装置工况、Agent 分工和保护响应。</p></div>
+          <button id="export-events" class="button" type="button" disabled>导出事件记录</button>
         </div>
-        <section class="panel agents-panel"><div class="section-top"><div><h2>Agent 协作过程</h2><p class="section-subtitle">网络协调、设备评估、安全检查，逐层汇总。</p></div><span id="phase-badge" class="badge">等待输入</span></div><div id="phase-track" class="phase-track"></div><div id="agent-grid" class="agent-grid"></div></section>
-        <div class="decision-grid">
-          <div class="decision-main">
-            <section class="panel plans-panel"><div class="section-top"><div><h2>候选调度方案</h2><p class="section-subtitle">比较供能、储能消耗与演示风险，选择后先验证。</p></div><button id="fault-btn" class="button button-danger" disabled>触发装置异常</button></div><div id="fault-banner" hidden></div><div id="plans-container"></div></section>
-            <section class="panel simulation-panel"><div class="section-top"><div><h2>数字孪生验证</h2><p class="section-subtitle">简化功率平衡、储能预算与边界检查。</p></div><button id="simulate-btn" class="button button-primary" disabled>运行仿真</button></div><div id="simulation-content"></div></section>
-            <section class="panel approval-panel"><div class="section-top"><div><div class="eyebrow">HUMAN GOVERNANCE</div><h2>人工审批</h2></div><span class="human-icon" aria-hidden="true">人</span></div><p id="approval-status" class="approval-copy">方案通过当前版本的仿真后，才能批准。</p><label class="field-label" for="decision-note">审批备注 <span>（选填，驳回时建议说明原因）</span></label><input id="decision-note" type="text" maxlength="200" placeholder="记录决策依据…"><div class="approval-actions"><button id="approve-btn" class="button button-primary" disabled>批准方案</button><button id="reject-btn" class="button button-quiet" disabled>驳回方案</button><button id="takeover-btn" class="button button-quiet" disabled>人工接管</button></div><p class="footnote">批准仅改变演示状态，不向任何设备发送控制指令。</p></section>
+        <div class="panel mission-toolbar">
+          <label for="monitored-device">监控装置<select id="monitored-device" disabled></select></label>
+          <p id="live-status">正在读取装置数据</p>
+          <a id="live-twin" class="button" hidden>查看数字孪生</a>
+        </div>
+        <div id="live-run" class="activity-layout" hidden>
+          <div class="activity-main">
+            <section class="panel plasma" aria-labelledby="plasma-title">
+              <div class="panel-heading">
+                <div><h2 id="plasma-title">等离子体 Agent</h2><p id="plasma-status"></p></div>
+                <button id="live-fault" class="button fault" type="button" hidden disabled>注入撕裂模事件</button>
+              </div>
+              <dl id="plasma-parameters" class="parameters"></dl>
+              <p id="fault-hint" hidden></p>
+            </section>
+            <section class="agent-tree" aria-labelledby="children-title">
+              <h2 id="children-title">子 Agent 监控</h2>
+              <div class="agents" id="child-agents"></div>
+            </section>
           </div>
-          <aside class="panel activity-panel"><div class="section-top"><h2>任务事件</h2><span id="event-count" class="micro">00 EVENTS</span></div><div id="event-list" class="event-list"></div><button class="button button-quiet full-width" data-view="replay">查看完整回放</button></aside>
+          <aside class="panel events" aria-labelledby="live-events-title">
+            <div class="panel-heading"><h2 id="live-events-title">装置事件</h2><span class="event-count" id="event-count"></span></div>
+            <p id="live-events-empty">当前没有保护事件。</p>
+            <ol id="live-events"></ol>
+            <button class="button" id="open-replay" type="button" data-view="replay" disabled>查看完整回放</button>
+          </aside>
         </div>
       </section>
-      <section id="view-replay" class="view" hidden><div class="page-heading"><div><div class="eyebrow">DECISION TRACE</div><h1>决策回放</h1><p>逐事件查看当时的状态。回放不会改变当前任务。</p></div><button class="button button-quiet" data-view="mission">返回当前任务</button></div><div id="replay-empty" class="panel empty-state"><span class="empty-symbol" aria-hidden="true">◷</span><h2>还没有可回放的任务</h2><p>在任务控制台启动一次协作，过程会自动记录。</p><button class="button button-primary" data-view="mission">创建任务</button></div><div id="replay-body" hidden><div class="panel replay-controls"><button id="replay-prev" class="button button-quiet">上一步</button><button id="replay-play" class="button button-primary">自动播放</button><button id="replay-next" class="button button-quiet">下一步</button><label for="replay-range" class="sr-only">回放事件位置</label><input id="replay-range" type="range" min="0" max="0" value="0"><span id="replay-position"></span></div><div class="replay-layout"><div class="panel"><div class="eyebrow">RECORDED SNAPSHOT</div><h2 id="replay-title"></h2><p id="replay-detail" class="replay-detail"></p><div id="replay-state"></div></div><aside class="panel"><h2>事件目录</h2><div id="replay-list" class="replay-list"></div></aside></div></div></section>
-      <section id="view-guide" class="view" hidden><div class="page-heading"><div><div class="eyebrow">DEMO GUIDE</div><h1>演示说明</h1><p>用三分钟讲清楚：Agent 提出建议，人类决定是否执行。</p></div></div><div class="guide-grid"><section class="panel"><h2>推荐演示顺序</h2><ol class="guide-steps"><li><strong>输入任务</strong><p>选择“晚高峰增供”，启动 Agent 协作，查看各层分工与事件记录。</p></li><li><strong>比较并验证方案</strong><p>选择一个可行方案，运行仿真，检查供需平衡、设备容量和储能预算。</p></li><li><strong>人工批准</strong><p>确认检查通过后批准，展示最终决策由人做出。</p></li><li><strong>演示异常响应</strong><p>触发装置异常，观察旧仿真和审批失效。选择新的可行方案，重新验证和审批。</p></li><li><strong>回看决策</strong><p>打开“决策回放”，逐步或自动播放，最后导出 JSON 任务记录。</p></li></ol></section><section class="panel guide-scope"><h2>这个版本能做什么</h2><p>完整演示任务输入、分层 Agent 状态、方案比较、简化仿真、安全拦截、人工批准 / 驳回 / 接管，以及可追溯回放。</p><h3>演示边界</h3><p>场景、Agent 回复和风险数值为预设演示。功率平衡与储能预算由确定性程序计算；不代表真实聚变装置的物理性能，不连接真实设备或大模型。</p><h3>与团队项目对接</h3><p>当前页面用浏览器内的模拟引擎运行。后续将接入统一的任务处理、能源调度和装置推演。</p><h3>使用与隐私</h3><p>页面不加载第三方脚本、字体或服务。任务仅保留在当前页面内存，刷新会清空；可先导出记录。输入框支持 Ctrl + Enter 提交。</p></section></div></section>
-      <footer class="footer"><span>FAS / FUSION AUTOMATION SYSTEM</span><span>预设模拟 · 人类最终审批 · 可追溯决策</span></footer>
+      <section id="view-replay" aria-labelledby="replay-heading" hidden>
+        <div class="page-heading">
+          <div><h1 id="replay-heading">决策回放</h1><p id="replay-device"></p></div>
+          <button class="button" type="button" data-view="live">返回实时协作</button>
+        </div>
+        <p id="replay-empty" class="panel">当前装置还没有可回放的事件。全系统演示中的保护响应会自动记录。</p>
+        <div id="replay-body" hidden>
+          <div class="panel replay-controls">
+            <button id="replay-prev" class="button" type="button">上一步</button>
+            <button id="replay-play" class="button button-accent" type="button">自动播放</button>
+            <button id="replay-next" class="button" type="button">下一步</button>
+            <label class="sr-only" for="replay-range">回放事件位置</label>
+            <input id="replay-range" type="range" min="0" max="0" value="0">
+            <output id="replay-position" for="replay-range"></output>
+          </div>
+          <div class="activity-layout">
+            <article class="panel replay-record">
+              <p id="replay-time" class="event-count"></p>
+              <h2 id="replay-title"></h2>
+              <p id="replay-detail"></p>
+              <dl class="parameters" id="replay-parameters"></dl>
+            </article>
+            <aside class="panel events" aria-labelledby="replay-list-title">
+              <h2 id="replay-list-title">事件目录</h2>
+              <ol id="replay-list"></ol>
+            </aside>
+          </div>
+        </div>
+      </section>
+      <section id="view-guide" aria-labelledby="guide-heading" hidden>
+        <div class="page-heading"><h1 id="guide-heading">演示说明</h1></div>
+        <div class="activity-layout guide-layout">
+          <section class="panel">
+            <h2>演示顺序</h2>
+            <ol>
+              <li>在<a href="/#system-demo">首页</a>选择预设或手动用电需求，并启动演示。</li>
+              <li>在实时协作中选择一台托卡马克，查看等离子体和四个子 Agent 的参数。</li>
+              <li>进入平顶后注入撕裂模，观察保护锁定与功率下降，再打开决策回放。</li>
+            </ol>
+          </section>
+          <section class="panel">
+            <h2>数据与时钟</h2>
+            <p>Agent 读取当前数字孪生的数据。撕裂模和保护时序属于演示设定，回放展示事件发生时记录的装置快照。</p>
+          </section>
+        </div>
+      </section>
     </main>
   </div>
-  <div id="toast" role="status" aria-live="polite" hidden></div>
-  <script src="/static/mission/engine.js"></script>
-  <script src="/static/mission/app.js"></script>
 </body>
 </html>

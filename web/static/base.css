@@ -46,3 +46,39 @@ nav {
 .modules p {
   margin-block: 0;
 }
+.modules small { color: #54635e; }
+.demand-settings { display: flex; align-items: end; flex-wrap: wrap; gap: 0.6rem 0.85rem; margin-block: 1rem; }
+.demand-settings label { display: grid; gap: 0.25rem; font-size: 0.86rem; }
+.demand-settings label[hidden] { display: none; }
+.demand-settings input, .demand-settings select { min-height: 2.25rem; padding: 0.32rem 0.55rem; border: 1px solid #75908c; border-radius: 0.35rem; color: #174b44; background: white; font: inherit; }
+.demand-settings input { width: 9rem; }
+.demand-settings .demo-note { flex: 1 0 100%; margin: 0; }
+
+.demo { margin-top: 1.5rem; padding: clamp(0.85rem, 3vw, 1.5rem); border: 1px solid #c7d8d7; border-radius: 0.5rem; background: #f5f9f8; }
+.demo h2, .demo h3, .demo-heading p { margin: 0; }
+.demo-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.demo-heading p, .demo-note { font-size: 0.88rem; color: #435754; }
+.demo-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+.demo button { border: 1px solid #75908c; border-radius: 0.35rem; color: #174b44; background: #fff; padding: 0.48rem 0.7rem; font: inherit; font-size: 0.9rem; cursor: pointer; }
+.demo button.demo-primary { color: #fff; background: #17685d; border-color: #17685d; }
+.demo button:disabled { opacity: 0.5; cursor: default; }
+.demo button:focus-visible, .demo a:focus-visible { outline: 2px solid #17685d; outline-offset: 3px; }
+.demo-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.5rem; margin: 1rem 0 0.5rem; }
+.demo-metrics div { padding: 0.55rem; border: 1px solid #d5e2df; border-radius: 0.32rem; background: #fff; }
+.demo-metrics dt { font-size: 0.82rem; color: #435754; }
+.demo-metrics dd { margin: 0; color: #174b44; font-size: clamp(0.94rem, 2.5vw, 1.2rem); font-weight: 650; font-variant-numeric: tabular-nums; }
+.demo .demo-alert, .demo-error { color: #9a321c; }
+.demo-chart { display: block; width: 100%; height: 155px; border: 1px solid #d5e2df; box-sizing: border-box; border-radius: 0.32rem; background: #fff; }
+.demo-chart-key { display: flex; flex-wrap: wrap; gap: 0.2rem 0.9rem; margin: 0.4rem 0; padding: 0; list-style: none; color: #435754; font-size: 0.77rem; }
+.demo-chart-key li::before { display: inline-block; width: 0.9rem; margin-right: 0.3rem; vertical-align: middle; content: ""; border-top: 2px solid #2a67aa; }
+.demo-chart-key li:nth-child(2)::before { border-color: #985b20; border-top-style: dashed; }
+.energy-overview { width: 100%; border-collapse: collapse; margin-top: 1rem; font-size: 0.86rem; }
+.energy-overview caption { text-align: left; font-size: 1.02rem; font-weight: 650; margin-bottom: 0.35rem; }
+.energy-overview th, .energy-overview td { text-align: left; border-top: 1px solid #d5e2df; padding: 0.45rem 0.3rem; overflow-wrap: anywhere; }
+.energy-overview thead th { color: #435754; font-weight: 550; }
+.energy-overview tbody th { font-weight: 600; }
+.energy-overview td:last-child { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 550px) {
+  .demo-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

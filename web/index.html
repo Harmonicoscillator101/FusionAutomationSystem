@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Fusion Automation System</title>
   <link rel="stylesheet" href="/static/base.css">
+  <script type="module" src="/static/demo.js"></script>
 </head>
 <body>
   <header>
@@ -13,29 +14,68 @@
   <main class="container">
     <h1>Fusion Automation System</h1>
     <p>面向未来聚变电站与城市能源网络的协同运行演示。</p>
-    <nav aria-label="功能入口" aria-describedby="module-status">
+    <section class="demo" id="system-demo" aria-labelledby="demo-title">
+      <div class="demo-heading">
+        <div>
+          <h2 id="demo-title">系统运行演示</h2>
+          <p id="demo-state">正在连接演示服务</p>
+        </div>
+        <div class="demo-actions">
+          <button type="button" class="demo-primary" id="demo-start" disabled>启动全系统演示</button>
+          <button type="button" id="demo-stop" hidden>结束演示</button>
+        </div>
+      </div>
+      <p class="demo-note">假想电站与虚拟电网，统一使用演示时钟。托卡马克循环脉冲，仿星器和 FRC 采用稳态演示工况。</p>
+      <p class="demo-error" id="demo-error" role="status" hidden></p>
+      <div class="demand-settings" aria-label="设置城市用电需求">
+        <label for="demand-mode">需求设置<select id="demand-mode" disabled>
+          <option value="preset">使用预设</option>
+          <option value="manual">手动输入</option>
+        </select></label>
+        <label id="demand-input-label" for="demand-input" hidden>用电需求（MW）
+          <input id="demand-input" type="number" min="0" step="any" inputmode="decimal" required>
+        </label>
+        <button id="demo-apply-demand" type="button" hidden disabled>更新需求</button>
+        <p id="demand-hint" class="demo-note">预设取当前装置设定下估算净出力的 95%。</p>
+      </div>
+      <dl class="demo-metrics">
+        <div><dt>总发电功率（估算净出力）</dt><dd id="demo-generation">—</dd></div>
+        <div><dt>城市用电需求（演示）</dt><dd id="demo-demand">—</dd></div>
+        <div><dt>估算供电缺口</dt><dd id="demo-gap">—</dd></div>
+        <div><dt>装置风险</dt><dd id="demo-risk">—</dd></div>
+      </dl>
+      <div id="demo-telemetry" hidden>
+        <p class="demo-note" id="demo-balance"></p>
+        <canvas class="demo-chart" id="demo-power-chart" role="img" aria-label="虚拟电网功率变化"></canvas>
+        <ul class="demo-chart-key" aria-hidden="true">
+          <li>装置估算净出力</li><li>城市用电需求</li>
+        </ul>
+      </div>
+      <table class="energy-overview">
+        <caption>能源概览</caption>
+        <thead><tr><th scope="col">数字孪生装置</th><th scope="col">类型</th><th scope="col">运行阶段</th><th scope="col">毛电功率</th></tr></thead>
+        <tbody id="overview-devices"></tbody>
+      </table>
+    </section>
+    <nav aria-label="功能入口">
       <h2>功能入口</h2>
-      <p id="module-status">AI Mission 可体验，其余模块正在开发。</p>
       <ul class="modules">
         <li>
-          <a href="/network">能源网络总览</a>
-          <p>查看聚变电站、储能设施与城市负荷。</p>
-        </li>
-        <li>
           <a href="/mission">AI Mission</a>
-          <p>用预设场景发起任务，查看 Agent 协作、方案验证和人工审批。</p>
+          <p>查看每台装置的等离子体 Agent、子 Agent 参数与保护事件。</p>
         </li>
         <li>
           <a href="/digital-twin">数字孪生</a>
-          <p>查看装置状态，推演候选运行方案。</p>
+          <p>选择装置，查看三维模型和剖面，调整工况并比较燃料功率。</p>
         </li>
-        <li>
-          <a href="/energy">Energy Nexus</a>
+        <li><a href="/network">能源网络总览</a> <small>待接入</small>
+          <p>查看聚变电站、储能设施与城市负荷。</p>
+        </li>
+        <li><a href="/energy">Energy Nexus</a> <small>待接入</small>
           <p>比较供能、负荷与储能调度。</p>
         </li>
-        <li>
-          <a href="/governance">风险与审批</a>
-          <p>查看异常与校验结果，审批方案并回放决策。</p>
+        <li><a href="/governance">风险与审批</a> <small>待接入</small>
+          <p>查看异常、调度审批和决策记录。</p>
         </li>
       </ul>
     </nav>

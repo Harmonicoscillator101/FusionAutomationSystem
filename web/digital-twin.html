@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>聚变装置数字孪生 · FAS</title>
+  <link rel="stylesheet" href="/static/tokamak/view.css">
+  <script type="module" src="/static/tokamak/devices.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <nav class="shell" aria-label="站点导航"><a href="/">FAS 首页</a><a href="/digital-twin">数字孪生</a></nav>
+  </header>
+  <main class="shell">
+    <h1 id="page-title">聚变装置数字孪生</h1>
+    <div class="intro" id="device-intro" hidden>
+      <span id="device-description"></span>
+      <a id="current-fuel" href="#parameters-title" hidden></a>
+    </div>
+    <p id="page-status" role="status">正在载入装置。</p>
+    <noscript><p>请启用 JavaScript 查看装置。</p></noscript>
+    <nav id="device-directory" aria-label="聚变装置目录" hidden>
+      <ul class="device-list" id="device-list"></ul>
+    </nav>
+    <details id="create-device" class="panel create-device" hidden>
+      <summary>新增聚变装置</summary>
+      <form id="create-device-form">
+        <div class="create-device-fields">
+          <label>装置类型<select id="create-type" name="type" required></select></label>
+          <label>装置名称<input name="name" maxlength="60" placeholder="留空自动命名"></label>
+          <label>燃料<select name="fuel" id="create-fuel">
+            <option value="">使用预设</option>
+            <option value="dt">D–T 氘氚</option>
+            <option value="dhe3">D–³He 氘氦-3</option>
+          </select></label>
+          <label>中心电子温度 Tₑ（keV）<input name="te" type="number" step="any"></label>
+          <label>中心离子温度 Tᵢ（keV）<input name="ti" type="number" step="any"></label>
+          <label>中心电子密度 nₑ（10¹⁹ m⁻³）<input name="ne" type="number" step="any"></label>
+        </div>
+        <p class="panel-note" id="create-preset"></p>
+        <p class="model-note sync-status" id="create-status" role="status" hidden></p>
+        <button type="submit" id="create-submit" disabled>创建设备</button>
+      </form>
+    </details>
+    <p class="model-note pending-model" id="pending-model" hidden>这台装置的数字模型尚未接入。<a href="/digital-twin">返回装置目录</a></p>
+    <p class="model-note model-assumptions" id="model-assumptions" hidden>模型假设 · 本系统模拟假想聚变电站。工况和功率为模型估算，毛电功率采用 35% 的假定热电转换效率。实验装置的放电时长、产生聚变反应的时长与并网发电时长分别定义。</p>
+    <p class="model-note model-assumptions" id="system-demo-device" hidden><span id="system-demo-device-state"></span></p>
+    <p class="model-note" id="device-interface" hidden>装置接口 <a id="device-state-link">当前状态 JSON</a><a id="device-stream-link" target="_blank" rel="noopener">实时状态流 SSE</a><a id="device-agent-link">AI Mission 装置监控</a></p>
+    <section class="panel pulse-panel" id="pulse-panel" aria-labelledby="pulse-title" hidden>
+      <div class="panel-header">
+        <h2 id="pulse-title">托卡马克脉冲</h2>
+        <div class="controls">
+          <button id="pulse-start" type="button">启动脉冲</button>
+          <button id="pulse-stop" type="button">提前降功率</button>
+        </div>
+      </div>
+      <dl class="pulse-metrics">
+        <div><dt>运行阶段</dt><dd id="pulse-phase"></dd><dd class="units" id="pulse-time"></dd></div>
+        <div><dt>估算瞬时毛电功率</dt><dd id="pulse-power"></dd></div>
+        <div><dt>本次累计演示毛电量</dt><dd id="pulse-energy"></dd></div>
+      </dl>
+      <p class="model-note">实际工况 <span id="pulse-condition"></span></p>
+      <p class="model-note sync-status" id="pulse-status" role="status" hidden></p>
+      <canvas id="pulse-history" role="img" aria-label="脉冲毛电功率曲线"></canvas>
+      <p class="panel-note">下方时序按演示时钟运行。默认安排为 10 秒升温增密、30 秒平顶、10 秒降功率和 15 秒冷却。累计毛电量按同一演示时钟积分。</p>
+    </section>
+    <div id="geometry-views" hidden>
+      <div class="slice-controls" aria-label="剖面设置">
+        <label>剖切方向
+          <select id="slice-type">
+            <option id="poloidal-option" value="poloidal">极向剖面 R–Z</option>
+            <option id="horizontal-option" value="horizontal">水平切面 X–Y</option>
+          </select>
+        </label>
+        <label id="angle-control"><span>环向位置 φ <output id="angle-value" for="slice-angle"></output></span>
+          <input id="slice-angle" type="range" min="0" max="359" step="1" value="135">
+        </label>
+        <label id="height-control" hidden><span>剖切高度 Z <output id="height-value" for="slice-height"></output></span>
+          <input id="slice-height" type="range" min="-1.09" max="1.09" step="0.01" value="0">
+        </label>
+        <label>剖面分布
+          <select id="layer">
+            <option value="geometry">磁面几何</option>
+            <option value="te" selected>电子温度 Tₑ</option>
+            <option value="ti">离子温度 Tᵢ</option>
+            <option value="ne">电子密度 nₑ</option>
+            <option value="transport">电子热输运 χₑ</option>
+          </select>
+        </label>
+      </div>
+      <div class="views">
+      <section class="panel" aria-labelledby="orbit-title">
+        <div class="panel-header">
+          <h2 id="orbit-title">三维磁面</h2>
+          <div class="controls" role="group" aria-label="视图设置">
+            <button id="cutaway" type="button" aria-pressed="true">剖切</button>
+            <button id="coils" type="button" aria-pressed="false">极向场线圈</button>
+            <button id="reset-view" type="button">重置视角</button>
+          </div>
+        </div>
+        <canvas id="orbit" tabindex="0" aria-label="磁面三维视图" aria-describedby="orbit-help"></canvas>
+        <p id="orbit-help" class="panel-note">拖动或用方向键旋转。滚轮或 + / − 缩放。</p>
+      </section>
+      <section class="panel" aria-labelledby="section-title">
+        <div class="panel-header">
+          <h2 id="section-title">R–Z 剖面</h2>
+          <span class="units">等比例 · m</span>
+        </div>
+        <canvas id="cross-section" role="img" aria-label="等比例剖面" aria-describedby="section-legend"></canvas>
+        <div class="color-key" id="color-key">
+          <span id="layer-caption"></span>
+          <div class="color-scale"><span id="layer-min"></span><span class="gradient" aria-hidden="true"></span><span id="layer-max"></span></div>
+          <small class="units" id="profile-readout" hidden></small>
+        </div>
+        <ul id="section-legend" class="legend">
+          <li><span class="swatch boundary"></span><span id="boundary-label">最后闭合磁面</span></li>
+          <li><span class="swatch interior"></span>内部磁面</li>
+          <li data-poloidal><span class="dot">●</span><span id="axis-label">磁轴</span></li>
+          <li id="x-point-key" data-poloidal><span class="xmark">×</span>X 点</li>
+        </ul>
+      </section>
+      </div>
+      <p class="panel-note slice-note" id="slice-note"></p>
+    </div>
+    <section class="panel operating-panel" id="operating-panel" aria-labelledby="parameters-title" hidden>
+      <div class="panel-header">
+        <h2 id="parameters-title">装置参数与燃料对比</h2>
+        <span class="units" id="state-version"></span>
+      </div>
+      <div class="fuel-controls">
+        <label><span id="fuel-title">当前燃料</span>
+          <select id="fuel"><option value="dt">D–T 氘氚</option><option value="dhe3">D–³He 氘氦-3</option></select>
+        </label>
+        <label><span>中心电子温度 <output id="te-value" for="te"></output></span>
+          <input id="te" type="range" min="2" max="80" step="any" value="8">
+        </label>
+        <label><span>中心离子温度 <output id="ti-value" for="ti"></output></span>
+          <input id="ti" type="range" min="2" max="80" step="any" value="15">
+        </label>
+        <label><span>中心电子密度 <output id="ne-value" for="ne"></output></span>
+          <input id="ne" type="range" min="2" max="30" step="any" value="12">
+        </label>
+      </div>
+      <p class="model-note sync-status" id="sync-status" role="status" hidden></p>
+      <p class="model-note" id="setpoint-note" hidden>滑块设置目标工况，表格显示实际瞬时输出。升温和平顶阶段可调整温度和密度，降功率开始后的温度和密度设定用于下一次脉冲。冷却开始后可切换燃料。</p>
+      <p class="model-note">两种燃料使用相同的几何、电子密度和离子温度剖面。两种离子等数混合，离子密度按电中性计算。</p>
+      <table class="data-table" aria-label="两种燃料的功率比较">
+        <thead><tr><th scope="col">燃料</th><th scope="col">聚变功率<br>MW</th><th scope="col">毛电功率<br>MWe</th></tr></thead>
+        <tbody>
+          <tr id="power-dt"><th scope="row">D–T <small hidden>当前</small></th><td></td><td></td></tr>
+          <tr id="power-dhe3"><th scope="row">D–³He <small hidden>当前</small></th><td></td><td></td></tr>
+        </tbody>
+      </table>
+      <p class="model-note">聚变功率按 Bosch–Hale 热反应率进行体积分。毛电功率以统一 35% 转换效率折算，假设主反应能量全部可回收。此处仅比较主反应和瞬时毛功率，厂用电及 D–D 等副反应未计入。<a href="https://doi.org/10.1088/0029-5515/32/4/I07">反应率来源</a></p>
+      <table class="data-table" aria-label="当前装置与工况参数">
+        <thead><tr><th scope="col">参数</th><th scope="col">数值</th><th scope="col">来源</th></tr></thead>
+        <tbody id="parameter-values"></tbody>
+      </table>
+      <p class="model-note">温度、密度和示例电子热扩散系数 χₑ 随<span id="flux-label"></span>分布。改参会更新剖面与输出，磁面沿用静态平衡样例。<a id="equilibrium-source"></a><a id="equilibrium-scale-source" hidden></a></p>
+    </section>
+  </main>
+</body>
+</html>
