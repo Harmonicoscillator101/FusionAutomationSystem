@@ -5,6 +5,7 @@ from fastapi import APIRouter, Query
 from ..digital_twin import DEVICES, current_state, device_metadata, state_lock, utc_timestamp
 from ..plasma import calculate_outputs, equilibrium_volumes
 from .sites import STATIONS, network_snapshot, select_stations, station_label
+from .runtime import snapshot as balance_snapshot
 
 
 router = APIRouter(prefix="/api/network", tags=["energy"])
@@ -47,7 +48,9 @@ def build_network_payload(count: int, device_gross_mw: dict[str, float]) -> dict
 def network(stations: int = Query(5, ge=5, le=10)) -> dict:
     """返回指定数量电站的当前网络快照。"""
 
-    return build_network_payload(stations, current_device_gross_mw())
+    payload = build_network_payload(stations, current_device_gross_mw())
+    payload["balance"] = balance_snapshot()
+    return payload
 
 
 @router.get("/stations")

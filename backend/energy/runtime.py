@@ -1,0 +1,192 @@
+"""电站运行态与平衡算法循环。
+
+本模块持有站点运行态，包括 SOC、越限持续时间和动作记录，是整个项目里
+唯一带可变全局状态的地方，因此所有访问都必须用锁保护。所有判定逻辑仍
+委托给 balance.py，本模块不重复实现阈值。
+"""
+
+from __future__ import annotations
+
+import threading
+from collections import deque
+from dataclasses import dataclass, field
+from time import monotonic
+
+import anyio
+
+from .balance import (
+    autonomous_actions,
+    city_load_mw,
+    classify_level,
+    dispatch_metrics,
+)
+from .sites import STATIONS, station_net_mw
+
+
+TICK_SECONDS = 0.5
+
+
+@dataclass
+class StationRuntime:
+    station_id: str
+    soc: float
+    capacity_mwh: float
+    contracted_load_mw: float = 0.0
+    dwell_seconds: float = 0.0
+    level: int = 0
+    shortfall_mw: float = 0.0
+    delivered_mw: float = 0.0
+    demand_mw: float = 0.0
+    net_mw: float = 0.0
+    actions: list[dict] = field(default_factory=list)
+    events: deque = field(default_factory=lambda: deque(maxlen=40))
+    last_update: float = 0.0
+
+
+_lock = threading.Lock()
+_runtimes: dict[str, StationRuntime] = {}
+_started: float | None = None
+
+
+def _ensure_runtimes(now: float) -> None:
+    """按配置顺序建立所有电站的初始运行态。"""
+
+    global _started
+    if _started is None:
+        _started = now
+    if not _runtimes:
+        for station in STATIONS:
+            _runtimes[station.id] = StationRuntime(
+                station_id=station.id,
+                soc=0.9,
+                capacity_mwh=station.reserve_mw * 4.0,
+                last_update=now,
+            )
+
+
+def step(now: float, device_gross_mw: dict[str, float]) -> None:
+    """推进一次由调用方提供时间戳的能源平衡计算。"""
+
+    with _lock:
+        first_step = not _runtimes
+        _ensure_runtimes(now)
+        elapsed = now - (_started if _started is not None else now)
+        for station in STATIONS:
+            rt = _runtimes[station.id]
+            net = station_net_mw(station, device_gross_mw)
+            target_load = net * 0.95
+            if rt.contracted_load_mw <= 0.0:
+                rt.contracted_load_mw = target_load
+            elif target_load > rt.contracted_load_mw:
+                rt.contracted_load_mw = target_load
+            else:
+                # 断供时负荷缓慢衰减，不瞬间归零；这是演示用的负荷惯性。
+                rt.contracted_load_mw -= rt.contracted_load_mw * 0.002
+            demand = city_load_mw(rt.contracted_load_mw, elapsed)
+            capacity = max(1.0, rt.contracted_load_mw * 2.0)
+            power = max(0.05, rt.contracted_load_mw * 0.3)
+            metrics = dispatch_metrics(
+                net, demand, rt.soc, capacity, power, TICK_SECONDS
+            )
+            rt.capacity_mwh = capacity
+            # 越限只在确有缺口或储能触底时累积，恢复供需后必须清零。
+            if (metrics["shortfall_mw"] > 0 or metrics["soc"] <= 0.15) and not first_step:
+                rt.dwell_seconds += TICK_SECONDS
+            else:
+                rt.dwell_seconds = 0.0
+            verdict = classify_level(
+                metrics["shortfall_mw"], demand, metrics["soc"], rt.dwell_seconds
+            )
+            if verdict["level"] != rt.level:
+                rt.events.append(
+                    {
+                        "time_seconds": round(elapsed, 3),
+                        "level": verdict["level"],
+                        "reasons": verdict["reasons"],
+                    }
+                )
+            rt.level = verdict["level"]
+            rt.shortfall_mw = metrics["shortfall_mw"]
+            rt.delivered_mw = metrics["delivered_mw"]
+            rt.demand_mw = demand
+            rt.net_mw = net
+            rt.soc = metrics["soc"]
+            rt.last_update = now
+            rt.actions = autonomous_actions(verdict["level"], metrics["gap_mw"], station.city)
+            if metrics["delivered_mw"] == 0 and rt.soc < 1.0:
+                # 演示用慢回充，每个 tick 补 0.1%，不模拟真实充放电效率。
+                rt.soc = min(1.0, rt.soc + 0.001)
+
+
+def snapshot() -> dict:
+    """返回当前运行态的稳定副本，未初始化时返回空快照。"""
+
+    with _lock:
+        if not _runtimes:
+            return {
+                "tick_seconds": TICK_SECONDS,
+                "stations": [],
+                "totals": {
+                    "shortfall_mw": 0.0,
+                    "demand_mw": 0.0,
+                    "net_mw": 0.0,
+                    "max_level": 0,
+                    "station_count": 0,
+                },
+            }
+        stations = []
+        for station in STATIONS:
+            rt = _runtimes[station.id]
+            stations.append(
+                {
+                    "id": station.id,
+                    "name": station.name,
+                    "city": station.city,
+                    "level": rt.level,
+                    "soc": round(rt.soc, 3),
+                    "dwell_seconds": round(rt.dwell_seconds, 3),
+                    "net_mw": round(rt.net_mw, 3),
+                    "demand_mw": round(rt.demand_mw, 3),
+                    "shortfall_mw": round(rt.shortfall_mw, 3),
+                    "delivered_mw": round(rt.delivered_mw, 3),
+                    "actions": [dict(action) for action in rt.actions],
+                    "recent_events": [dict(event) for event in list(rt.events)[-5:]],
+                }
+            )
+        return {
+            "tick_seconds": TICK_SECONDS,
+            "stations": stations,
+            "totals": {
+                "shortfall_mw": round(sum(item["shortfall_mw"] for item in stations), 3),
+                "demand_mw": round(sum(item["demand_mw"] for item in stations), 3),
+                "net_mw": round(sum(item["net_mw"] for item in stations), 3),
+                "max_level": max(item["level"] for item in stations),
+                "station_count": len(stations),
+            },
+        }
+
+
+def _tick_once() -> None:
+    """执行一次实时循环；延迟导入避免 runtime 与 routes 循环导入。"""
+
+    now = monotonic()
+    from .routes import current_device_gross_mw
+
+    step(now, current_device_gross_mw())
+
+
+async def energy_loop() -> None:
+    """按固定节拍在线推进能源平衡。"""
+
+    while True:
+        await anyio.sleep(TICK_SECONDS)
+        await anyio.to_thread.run_sync(_tick_once)
+
+
+def _reset_for_tests() -> None:
+    """仅测试使用：清空全部运行态和起始时间。"""
+
+    global _started
+    with _lock:
+        _runtimes.clear()
+        _started = None
