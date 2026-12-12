@@ -54,6 +54,11 @@ def digital_twin():
     return FileResponse(WEB_DIR / "digital-twin.html")
 
 
+@app.get("/energy", include_in_schema=False)
+def energy():
+    return FileResponse(WEB_DIR / "energy.html")
+
+
 @app.get("/digital-twin/{device_id}", include_in_schema=False)
 def digital_twin_device(device_id: str):
     if device_id not in DEVICES:

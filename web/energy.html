@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Energy Nexus · 聚变能源网络</title>
+  <link rel="stylesheet" href="/static/base.css">
+  <link rel="stylesheet" href="/static/energy/page.css">
+</head>
+<body>
+  <header><div class="container"><a class="brand" href="/">Fusion Automation System</a></div></header>
+  <main class="container energy-page">
+    <div class="page-heading">
+      <div><p class="eyebrow">ENERGY NEXUS</p><h1>聚变能源网络</h1><p class="intro">实时观察电站供需、储能状态与受控故障演练。</p></div>
+      <p id="conn-status" class="connection" role="status">正在连接…</p>
+    </div>
+    <section class="status-bar" aria-label="网络状态">
+      <div class="status-item"><span>最高等级</span><strong id="max-level" class="level-0" aria-live="polite">正常</strong></div>
+      <div class="status-item"><span>总缺口 MW</span><strong id="total-shortfall">0.00</strong></div>
+      <div class="status-item"><span>总负荷 MW</span><strong id="total-demand">0.00</strong></div>
+      <div class="status-item"><span>活跃事件数</span><strong id="active-count">0</strong></div>
+    </section>
+    <section class="main-grid">
+      <div class="card table-card"><div class="section-heading"><h2>站级供需</h2><span>10 个电站</span></div><div class="table-scroll"><table><thead><tr><th>电站</th><th>等级</th><th>净出力 MW</th><th>负荷 MW</th><th>缺口 MW</th><th>储能 SOC</th><th>事件</th></tr></thead><tbody id="station-rows"></tbody></table></div></div>
+      <div class="card chart-card"><div class="section-heading"><h2>最近 90 秒缺口</h2><span>每 500 ms 更新</span></div><canvas id="shortfall-chart" aria-label="最近 90 秒总缺口曲线"></canvas></div>
+    </section>
+    <section class="card inject-card"><div class="section-heading"><h2>故障注入</h2><span>用于演练分级响应</span></div><div class="inject-form">
+      <label>事件类型<select id="inject-kind"><option value="device_trip">装置跳机</option><option value="storage_fault">储能故障</option><option value="line_limit">线路受限</option><option value="load_surge">城市负荷突增</option><option value="fuel_interrupt">燃料供应中断</option></select></label>
+      <label>电站<select id="inject-station"></select></label>
+      <label>装置<select id="inject-device" disabled></select></label>
+      <label>时长（秒）<input id="inject-duration" type="number" min="5" max="120" value="20"></label>
+      <button id="inject-submit" type="button" disabled>注入</button>
+    </div><p id="inject-feedback" role="status" class="feedback"></p></section>
+    <section class="card events-card"><div class="section-heading"><h2>活跃事件</h2><span>随事件自动恢复</span></div><ul id="event-list"><li class="empty-event">暂无活跃事件</li></ul></section>
+  </main>
+  <script type="module" src="/static/energy/page.js"></script>
+</body>
+</html>
