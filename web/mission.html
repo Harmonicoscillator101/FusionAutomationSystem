@@ -78,9 +78,15 @@
                 <label>操作范围<select id="task-scope"><option value="device">单台装置</option><option value="grid">全电网调度</option></select></label>
                 <label id="task-device-label">目标装置<select id="task-device" disabled required></select></label>
                 <label id="task-action-label">操作类型<select id="task-action"><option value="set_inputs">调整装置参数</option><option value="start_pulse">启动托卡马克脉冲</option><option value="stop_pulse">停止托卡马克脉冲</option></select></label>
+                <label id="task-stations-label" hidden>电站数量
+                  <select id="task-stations" disabled>
+                    <option value="5">5 座</option><option value="6">6 座</option><option value="7">7 座</option>
+                    <option value="8">8 座</option><option value="9">9 座</option><option value="10">10 座</option>
+                  </select>
+                </label>
+                <label id="task-grid-label" hidden>目标净供电功率（MW）<input id="task-grid-target" type="number" min="0" step="any" value="6" disabled required></label>
               </div>
-              <div id="task-grid-notice" class="decision-notice" hidden><strong>电网调度执行接口尚未接通</strong><p>可以记录目标并查看规划草稿，当前不能批准下发。更新负荷需求与下发各装置出力是不同操作。</p></div>
-              <label class="decision-label" id="task-grid-label" hidden>目标净供电功率（MW）<input id="task-grid-target" type="number" min="0" step="any" value="6" disabled required></label>
+              <div id="task-grid-notice" class="decision-notice" hidden><strong>全网调度仅供预览</strong><p>根据数字孪生快照比较三种供电情景。当前没有调度下发接口，生成草稿不会更改城市负荷或装置设定。</p></div>
               <fieldset id="task-inputs"><legend>目标设定值</legend><div class="decision-fields decision-input-grid">
                 <label>燃料<select id="task-fuel"><option value="dt">D–T</option><option value="dhe3">D–³He</option></select></label>
                 <label>中心电子温度 Tₑ（keV）<input id="task-te" type="number" min="2" max="80" step="any" required></label>
@@ -88,10 +94,15 @@
                 <label>中心电子密度（×10¹⁹ m⁻³）<input id="task-ne" type="number" min="2" max="30" step="any" required></label>
               </div></fieldset>
               <label class="decision-label">需求说明<textarea id="task-text" rows="3" maxlength="600" required placeholder="说明这次调整的目标与需要关注的问题"></textarea></label>
-              <p class="decision-help">按数值输入生成模型方案；说明文字用于记录，不由大模型解析。生成方案不会改变装置运行状态。</p>
+              <p class="decision-help">系统按数值输入生成方案，说明文字仅用于记录。生成方案不会改变装置运行状态。</p>
               <div class="decision-actions"><button class="button button-accent" id="task-generate" type="submit" disabled>生成候选方案</button><button class="button" type="button" id="task-reload-device" disabled>重新读取装置设定</button></div>
             </form>
-            <section class="panel" aria-labelledby="decision-baseline-title"><div class="panel-heading"><h2 id="decision-baseline-title">当前装置参考</h2><span class="decision-help" id="task-source-status">正在读取装置目录</span></div><div id="task-current-state" class="decision-snapshot"></div></section>
+            <section id="task-device-reference" class="panel" aria-labelledby="decision-baseline-title"><div class="panel-heading"><h2 id="decision-baseline-title">当前装置参考</h2><span class="decision-help" id="task-source-status">正在读取装置目录</span></div><div id="task-current-state" class="decision-snapshot"></div></section>
+            <section id="task-grid-reference" class="panel" aria-labelledby="task-grid-heading" hidden>
+              <div class="panel-heading"><h2 id="task-grid-heading">电站网络快照</h2><span class="decision-help" id="task-grid-status" role="status"></span></div>
+              <div class="decision-snapshot" id="task-grid-state"></div>
+              <p class="decision-help">生成草稿时重新采样。未接入装置的电站按 0 MW 计入汇总。</p>
+            </section>
             <section class="decision-candidates" aria-labelledby="plans-heading"><div class="panel-heading"><div><h2 id="plans-heading">候选方案与风险说明</h2><p class="decision-help">设定工况估算不等于脉冲瞬时出力，也不构成物理稳定性验证。</p></div><button class="button button-accent" type="button" id="task-open-approval" disabled>进入审批与执行</button></div><p class="decision-empty" id="task-empty">提交需求后，在这里比较候选参数、估算功率和执行条件。</p><div class="decision-recommendation" id="task-recommendation" hidden></div><div id="task-candidates" class="decision-plans"></div></section>
           </div>
           <aside class="panel decision-history"><div class="panel-heading"><h2>任务记录</h2><span id="task-history-count" class="event-count">0 条</span></div><p class="decision-help">记录由当前服务进程保存，刷新页面后可重新读取；服务重启会清空。</p><p id="task-history-empty" class="decision-empty">暂时没有任务。</p><ol id="task-history-list"></ol></aside>
@@ -152,7 +163,7 @@
             <h2>数据与时钟</h2>
             <p>Agent 读取当前数字孪生的数据。撕裂模和保护时序属于演示设定，回放展示事件发生时记录的装置快照。</p>
             <p>任务与方案使用同一后端模型计算设定工况。人类批准后才应用已选方案；版本、阶段或保护状态发生变化时，需要重新生成任务。审批记录保存在当前服务进程中。</p>
-            <p>单装置操作与电网调度分别对接。当前电网任务只形成规划草稿，执行接口未接通。生产身份权限、真实安全校验和电网策略仍需正式后端提供。</p>
+            <p>选择全电网调度，可切换 5 到 10 座电站，比较当前供电、仅计稳态装置和单站退出三种情景。电网任务只生成规划草稿，目前没有调度下发接口。</p>
           </section>
         </div>
       </section>

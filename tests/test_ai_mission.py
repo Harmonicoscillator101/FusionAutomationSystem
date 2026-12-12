@@ -179,6 +179,52 @@ class MissionApprovalTests(unittest.TestCase):
         self.assertEqual(self.state()["revision"], before["revision"])
         self.assertEqual(self.decide(task, self.target_plan(task)).status_code, 409)
 
+    def test_reject_is_for_the_whole_task_and_never_accepts_a_plan_id(self):
+        task = self.create_task()
+        for plan in (self.target_plan(task), {"id": "unknown"}):
+            with self.subTest(plan_id=plan["id"]):
+                response = self.decide(task, plan, action="reject")
+                self.assertEqual(response.status_code, 422, response.text)
+                self.assertEqual(self.saved_task(task), task)
+        self.assertEqual(self.decide(task, action="reject").status_code, 200)
+
+    def test_disabled_fuel_change_does_not_block_an_available_hold_plan(self):
+        started = self.client.post("/api/digital-twin/devices/tokamak-01/pulse/start")
+        self.assertEqual(started.status_code, 200, started.text)
+        task = self.create_task(device_id="tokamak-01", target_inputs={"fuel": "dhe3"})
+        self.assertEqual(task["status"], "awaiting_approval")
+        target = self.target_plan(task, fuel="dhe3")
+        self.assertFalse(target["executable"])
+        hold = next(plan for plan in task["plans"] if plan["inputs"] == task["baseline"]["inputs"])
+        self.assertTrue(hold["executable"])
+        for _ in range(2):
+            response = self.decide(task, target)
+            self.assertEqual(response.status_code, 409, response.text)
+            self.assertEqual(self.saved_task(task), task)
+        approved = self.decide(task, hold)
+        self.assertEqual(approved.status_code, 200, approved.text)
+        self.assertTrue(approved.json()["execution"]["noop"])
+        after = self.state("tokamak-01")
+        self.assertEqual(after["revision"], task["baseline"]["revision"])
+        self.assertEqual(after["inputs"], task["baseline"]["inputs"])
+
+    def test_generation_checks_the_revision_read_when_the_form_was_opened(self):
+        original = self.state()
+        changed = self.client.patch("/api/digital-twin/devices/frc-01/inputs", json={"ti": 30.0})
+        self.assertEqual(changed.status_code, 200, changed.text)
+        current = self.state()
+        response = self.client.post("/api/ai-mission/tasks", json={
+            "scope": "device", "action": "set_inputs", "device_id": "frc-01",
+            "task_text": "复核调参前读取的版本", "target_inputs": {"ti": 25.0},
+            "expected_revision": original["revision"],
+        })
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(self.client.get("/api/ai-mission/tasks").json()["tasks"], [])
+        task = self.create_task(expected_revision=current["revision"])
+        self.assertEqual(task["baseline"]["revision"], current["revision"])
+        self.assertEqual(task["baseline"]["inputs"], current["inputs"])
+        self.assertEqual(self.state(), current)
+
     def test_changed_revision_invalidates_old_plan_without_overwriting_new_settings(self):
         task = self.create_task()
         changed = self.client.patch("/api/digital-twin/devices/frc-01/inputs", json={"ti": 30.0})
@@ -289,12 +335,90 @@ class MissionApprovalTests(unittest.TestCase):
         task = response.json()
         self.assertTrue(task["plans"])
         self.assertTrue(all(not plan["executable"] for plan in task["plans"]))
-        rejected = self.decide(task, task["plans"][0])
-        self.assertEqual(rejected.status_code, 409, rejected.text)
+        self.assertEqual(task["status"], "blocked")
+        denied = self.decide(task, task["plans"][0])
+        self.assertEqual(denied.status_code, 409, denied.text)
+        self.assertEqual(self.saved_task(task), task)
+        rejected = self.decide(task, action="reject")
+        self.assertEqual(rejected.status_code, 200, rejected.text)
+        self.assertEqual(rejected.json()["status"], "rejected")
+        self.assertIsNone(rejected.json()["execution"])
         self.assertEqual(demo.run.demand_mw, load)
         with digital_twin.state_lock:
             after = {key: (value.revision, value.inputs.model_dump()) for key, value in digital_twin.states.items()}
         self.assertEqual(after, before)
+
+    def test_grid_draft_uses_selected_network_and_live_generation(self):
+        changed = self.client.patch("/api/digital-twin/devices/frc-01/inputs", json={"ti": 28.0})
+        self.assertEqual(changed.status_code, 200, changed.text)
+        for options, count, target in (({}, 5, 0.0), ({"stations": 7}, 7, 8.0), ({"stations": 10}, 10, 150.0)):
+            with self.subTest(stations=count):
+                snapshot = self.client.get("/api/network", params={"stations": count})
+                self.assertEqual(snapshot.status_code, 200, snapshot.text)
+                network = snapshot.json()["network"]
+                self.assertEqual(len(network["stations"]), count)
+                task = self.create_task(
+                    scope="grid", action="dispatch", device_id=None, target_inputs=None,
+                    target_net_mw=target, **options,
+                )
+                baseline = task["baseline"]
+                self.assertEqual(baseline["network"], network)
+                self.assertEqual(baseline["target_net_mw"], target)
+                self.assertAlmostEqual(baseline["delta_net_mw"], target - network["totals"]["net_mw"])
+                self.assertEqual(task["status"], "blocked")
+
+    def test_grid_rejects_invalid_station_counts_and_device_revision(self):
+        payload = {
+            "scope": "grid", "action": "dispatch", "task_text": "检查电网参数",
+            "target_net_mw": 8.0,
+        }
+        invalid = [{"stations": count} for count in (4, 11, 5.5, "8", True)]
+        invalid.append({"expected_revision": 0})
+        for options in invalid:
+            with self.subTest(options=options):
+                response = self.client.post("/api/ai-mission/tasks", json={**payload, **options})
+                self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(self.client.get("/api/ai-mission/tasks").json()["tasks"], [])
+
+    def test_grid_scenarios_compare_the_same_station_snapshot(self):
+        task = self.create_task(scope="grid", action="dispatch", device_id=None, target_inputs=None,
+                                target_net_mw=8.0, stations=10)
+        network = task["baseline"]["network"]
+        stations = network["stations"]
+        net = network["totals"]["net_mw"]
+        plans = {plan["id"]: plan["preview"] for plan in task["plans"]}
+        self.assertEqual(plans["distributed"]["net_mw"], net)
+        self.assertAlmostEqual(plans["steady"]["net_mw"], sum(row["net_mw"] for row in stations
+                               if any(item["id"] in ("frc-01", "stellarator-01") for item in row["devices"])))
+        self.assertAlmostEqual(plans["reserve"]["net_mw"], net - max(row["net_mw"] for row in stations))
+        for preview in plans.values():
+            self.assertAlmostEqual(preview["net_mw"] + preview["delta_net_mw"], 8.0)
+
+    def test_unchanged_target_records_a_hold_without_sending_a_command(self):
+        baseline = self.state()
+        task = self.create_task(target_inputs=baseline["inputs"])
+        self.assertEqual([plan["id"] for plan in task["plans"]], ["hold"])
+        with patch.object(digital_twin, "update_inputs") as command:
+            response = self.decide(task, task["plans"][0])
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertTrue(response.json()["execution"]["noop"])
+            command.assert_not_called()
+        self.assertEqual(self.state(), baseline)
+
+    def test_unchanged_poll_skips_snapshots_but_an_older_task_decision_updates_the_list(self):
+        first = self.create_task()
+        self.create_task()
+        url = "/api/ai-mission/tasks"
+        tag = self.client.get(url).headers["etag"]
+        headers = {"If-None-Match": tag}
+        unchanged = self.client.get(url, headers=headers)
+        self.assertEqual(unchanged.status_code, 304)
+        self.assertEqual(unchanged.content, b"")
+        self.assertEqual(self.decide(first, action="reject").status_code, 200)
+        updated = self.client.get(url, headers=headers)
+        self.assertEqual(updated.status_code, 200)
+        self.assertNotEqual(updated.headers["etag"], tag)
+        self.assertEqual(updated.json()["tasks"][-1]["status"], "rejected")
 
     def test_out_of_range_or_unknown_input_is_rejected_atomically(self):
         before = self.state()

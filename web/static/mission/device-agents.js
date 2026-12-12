@@ -189,13 +189,15 @@ function updateUrl() {
 
 function showView() {
   for (const name of Object.keys(viewNames)) element(`view-${name}`).hidden = view !== name;
+  // The monitoring selector does not change the target of a saved task.
+  element("sidebar-title").parentElement.hidden = view === "tasks" || view === "approval";
   for (const button of document.querySelectorAll(".nav-item")) {
     if (button.dataset.view === view) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
   element("mission-breadcrumb").textContent = viewNames[view];
   if (view === "replay") renderReplay(currentDevice());
-  window.dispatchEvent(new CustomEvent("fas:viewchange", { detail: { view } }));
+  window.dispatchEvent(new CustomEvent("fas:viewchange", { detail: { view, device: selected } }));
 }
 
 window.addEventListener("fas:navigate", event => {
