@@ -2,8 +2,7 @@
 
 from fastapi import APIRouter, Query
 
-from ..digital_twin import DEVICES, current_state, device_metadata, state_lock, utc_timestamp
-from ..plasma import calculate_outputs, equilibrium_volumes
+from ..digital_twin import DEVICES, sample_telemetry, utc_timestamp
 from .sites import STATIONS, network_snapshot, select_stations, station_label
 
 
@@ -13,15 +12,10 @@ router = APIRouter(prefix="/api/network", tags=["energy"])
 def current_device_gross_mw() -> dict[str, float]:
     """读取当前各装置的毛电功率，供网络快照使用。"""
 
-    with state_lock:
-        result = {}
-        for device_id in DEVICES:
-            device = device_metadata(device_id)
-            state = current_state(device)
-            result[device_id] = calculate_outputs(
-                state.inputs, equilibrium_volumes(device["model"])
-            )["gross_electric_mwe"]
-        return result
+    return {
+        frame["device"]["id"]: frame["outputs"]["gross_electric_mwe"]
+        for frame in sample_telemetry(None)["devices"]
+    }
 
 
 def build_network_payload(count: int, device_gross_mw: dict[str, float]) -> dict:

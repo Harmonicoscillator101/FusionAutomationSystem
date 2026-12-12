@@ -1,11 +1,23 @@
 import unittest
+from unittest.mock import patch
 
-from backend.energy.routes import build_network_payload
+from backend.energy.routes import build_network_payload, current_device_gross_mw
 from backend.energy.sites import STATIONS
 from backend.main import app
 
 
 class NetworkApiTest(unittest.TestCase):
+    def test_network_uses_instantaneous_telemetry(self) -> None:
+        frames = [
+            {"device": {"id": "tokamak-01"}, "phase": "idle", "outputs": {"gross_electric_mwe": 0.0}},
+            {"device": {"id": "stellarator-01"}, "phase": "steady", "outputs": {"gross_electric_mwe": 5.6}},
+        ]
+        with patch("backend.energy.routes.sample_telemetry", return_value={"devices": frames}) as sample:
+            gross = current_device_gross_mw()
+
+        sample.assert_called_once_with(None)
+        self.assertEqual(gross, {"tokamak-01": 0.0, "stellarator-01": 5.6})
+
     def test_payload_shape(self) -> None:
         payload = build_network_payload(5, {"tokamak-01": 100.0})
         self.assertEqual(set(payload), {"query", "devices", "network", "totals", "updated_at"})
