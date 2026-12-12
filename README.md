@@ -1,6 +1,6 @@
 # Fusion Automation System
 
-面向未来聚变电站与城市能源网络的协同运行演示。首页负责演示启停、能源概览与系统指标，AI Mission 负责单台装置的 Agent 协作。
+面向未来聚变电站与城市能源网络的协同运行演示。首页负责演示启停、能源概览与系统指标；AI Mission 统一负责实时 Agent、任务方案、风险说明、人工审批和执行结果。风险与审批不再是独立模块。
 
 ## 本地启动
 
@@ -21,6 +21,14 @@ python -m venv .venv
 全系统接口为 `GET /api/demo`、`POST /api/demo/start`、`POST /api/demo/{run_id}/demand` 与 `POST /api/demo/{run_id}/stop`。启动或更新需求时可提交 `{"demand_mw":6.2}` 手动指定，提交空对象使用预设，启动也接受空请求。一次演示由同一个服务进程维护，跨页共用 `run_id`。演示期间托卡马克启停由全系统控制，数字孪生仍可查看和修改适用工况。
 
 ## AI Mission 装置协作
+
+AI Mission 内提供“任务与方案”和“审批与执行”。可选择装置改参或托卡马克脉冲启停，预览使用现有数字孪生模型，不先修改装置再恢复。参数候选包括按目标调整、适用时的渐进调整和保持当前设定。推荐依据仅为目标匹配或参数改动幅度，不是物理风险评估。
+
+人工批准后，演示服务在同一个锁内重新核对版本、运行阶段、演示上下文和保护状态，复用已有装置命令更新模型。过期或状态变化的方案需重新生成；重复批准同一方案返回已有结果，不重复执行。执行前后同时保留设定值、实际工况和模型输出，托卡马克仍按原脉冲时序变化。
+
+电网范围目前只能生成明确标记的规划草稿：未接入电网方案求解和调度下发契约，不能批准执行。更新城市负荷接口仍只用于更新需求，不代替电网调度。原 `/governance` 地址转到 `/mission?view=approval`，首页不再保留独立入口。
+
+任务和决定由单个服务进程保存，刷新页面可恢复，重启清空；最多保存 200 条任务，方案有效期五分钟。没有新增生产账户或设备控制授权。详细演示和接口见 [统一 AI 模块](docs/ai-mission-decisions.md)。
 
 打开 [AI Mission](http://127.0.0.1:8000/mission)，选择要监控的装置。每台装置都有独立的等离子体 Agent，它汇总同一帧数字孪生的实际工况及四个子 Agent 的状态。
 
@@ -111,6 +119,7 @@ backend/plasma.py       共用的聚变功率与热储能计算
 backend/tokamak_pulse.py 托卡马克脉冲、实际工况与发电量积分
 backend/demo.py          全系统演示、功率概览和装置事件
 backend/device_agents.py 装置 Agent 与数字孪生采样映射
+backend/ai_mission.py    无副作用方案预览、演示审批与装置执行适配
 web/index.html       首页与功能导航
 web/mission.html     AI Mission 页面
 web/static/mission/ AI Mission 样式、交互和模拟引擎
@@ -124,7 +133,13 @@ web/static/base.css  首页和 404 的基础样式
 
 ## 后续接入
 
-- **AI Mission**（`/mission`）当前聚焦装置层 Agent。电站和电网层可在各自模块完成后消费数字孪生或装置 Agent 接口。
+- **AI Mission**（`/mission`）统一承担装置监控、多方案、风险说明与审批。电网任务的正式方案评估、执行及部分失败处理契约仍待提供。
 - **能源模块**（`/network`、`/energy`）接入电站、储能和城市负荷状态，以及能源调度结果。
-- **任务与治理**（`/governance`）在后端串起网络、电站与子系统 Agent，记录安全校验和人工决定。
-- **装置仿真**（`/digital-twin`）由项目负责人后续在后端接入简化物理模型，向电站状态评估和推演提供装置状态与可用出力限制。
+- **装置仿真**（`/digital-twin`）提供已接入的三类简化模型，后续由负责人完善物理约束、真实诊断指标和工程策略。
+
+## 开发测试
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v
+```

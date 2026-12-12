@@ -4,7 +4,7 @@ import json
 from os import environ
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from threading import Lock
+from threading import RLock
 from time import monotonic
 from typing import Annotated, Any, Literal
 
@@ -117,7 +117,9 @@ class DeviceState:
 
 
 states: dict[str, DeviceState] = {}
-state_lock = Lock()
+# AI decisions validate a snapshot and invoke these same command functions under
+# one critical section. Reentrancy avoids a gap between validation and mutation.
+state_lock = RLock()
 
 
 def device_metadata(device_id):

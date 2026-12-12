@@ -3,7 +3,7 @@ from pathlib import Path
 
 import anyio
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
@@ -11,6 +11,7 @@ from .digital_twin import DEVICES, router as digital_twin_router
 from .demo import TICK_SECONDS, router as demo_router, tick
 from .device_agents import router as device_agents_router
 from .energy.routes import router as energy_router
+from .ai_mission import router as ai_mission_router
 
 WEB_DIR = Path(__file__).resolve().parents[1] / "web"
 
@@ -35,6 +36,7 @@ app.include_router(digital_twin_router)
 app.include_router(demo_router)
 app.include_router(device_agents_router)
 app.include_router(energy_router)
+app.include_router(ai_mission_router)
 
 
 @app.get("/", include_in_schema=False)
@@ -45,6 +47,11 @@ def home():
 @app.get("/mission", include_in_schema=False)
 def mission():
     return FileResponse(WEB_DIR / "mission.html")
+
+
+@app.get("/governance", include_in_schema=False)
+def legacy_governance():
+    return RedirectResponse("/mission?view=approval", status_code=307)
 
 
 @app.get("/digital-twin", include_in_schema=False)

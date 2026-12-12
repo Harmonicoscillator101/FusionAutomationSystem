@@ -9,7 +9,7 @@ const titles = {
   magnet: "磁体子 Agent", thermal: "热子 Agent", electrical: "电力子 Agent", safety: "安全子 Agent",
 };
 const symbols = { magnet: "磁", thermal: "热", electrical: "电", safety: "安" };
-const viewNames = { live: "实时协作", replay: "决策回放", guide: "演示说明" };
+const viewNames = { live: "实时协作", tasks: "任务与方案", approval: "审批与执行", replay: "决策回放", guide: "演示说明" };
 const statusLabels = {
   reference: "平衡参考值", fault_signal: "收到异常信号", tracking: "读取模型数据",
   monitoring: "监控中", protecting: "保护已触发",
@@ -195,7 +195,18 @@ function showView() {
   }
   element("mission-breadcrumb").textContent = viewNames[view];
   if (view === "replay") renderReplay(currentDevice());
+  window.dispatchEvent(new CustomEvent("fas:viewchange", { detail: { view } }));
 }
+
+window.addEventListener("fas:navigate", event => {
+  const next = event.detail?.view;
+  if (!Object.hasOwn(viewNames, next)) return;
+  stopReplay();
+  view = next;
+  updateUrl();
+  showView();
+  window.scrollTo(0, 0);
+});
 
 function selectDevice(id) {
   if (selected !== id) seek(0);

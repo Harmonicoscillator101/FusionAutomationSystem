@@ -3,10 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="由数字孪生实时数据驱动的装置 Agent 监控。">
+  <meta name="description" content="数字孪生驱动的 Agent 监控、方案比较、人工审批与执行结果。">
   <title>AI Mission · FAS</title>
   <link rel="stylesheet" href="/static/mission/styles.css">
+  <link rel="stylesheet" href="/static/mission/decision.css">
   <script type="module" src="/static/mission/device-agents.js"></script>
+  <script type="module" src="/static/mission/decisions.js"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳至主要内容</a>
@@ -14,6 +16,8 @@
     <a class="brand" href="/" aria-label="FAS 首页"><span class="brand-mark" aria-hidden="true">✳</span><strong>FAS<span>.</span><small>FUSION AUTOMATION</small></strong></a>
     <nav aria-label="AI Mission 导航">
       <button class="nav-item" type="button" data-view="live" aria-current="page">实时协作</button>
+      <button class="nav-item" type="button" data-view="tasks">任务与方案</button>
+      <button class="nav-item" type="button" data-view="approval">审批与执行</button>
       <button class="nav-item" type="button" data-view="replay">决策回放</button>
       <button class="nav-item" type="button" data-view="guide">演示说明</button>
     </nav>
@@ -63,6 +67,47 @@
           </aside>
         </div>
       </section>
+      <section id="view-tasks" aria-labelledby="tasks-heading" hidden>
+        <div class="page-heading"><div><p class="decision-eyebrow">REQUEST · COMPARE · DECIDE</p><h1 id="tasks-heading">任务与方案</h1><p>根据当前模型状态比较候选方案，选择后交由人类审批。</p></div><button class="button" type="button" id="decision-refresh">刷新任务记录</button></div>
+        <p class="decision-message" id="task-message" role="status" aria-live="polite" hidden></p>
+        <div class="decision-layout">
+          <div class="decision-main">
+            <form class="panel decision-form" id="task-form">
+              <div class="panel-heading"><h2>提出运行需求</h2><span class="decision-tag">模型演示</span></div>
+              <div class="decision-fields">
+                <label>操作范围<select id="task-scope"><option value="device">单台装置</option><option value="grid">全电网调度</option></select></label>
+                <label id="task-device-label">目标装置<select id="task-device" disabled required></select></label>
+                <label id="task-action-label">操作类型<select id="task-action"><option value="set_inputs">调整装置参数</option><option value="start_pulse">启动托卡马克脉冲</option><option value="stop_pulse">停止托卡马克脉冲</option></select></label>
+              </div>
+              <div id="task-grid-notice" class="decision-notice" hidden><strong>电网调度执行接口尚未接通</strong><p>可以记录目标并查看规划草稿，当前不能批准下发。更新负荷需求与下发各装置出力是不同操作。</p></div>
+              <label class="decision-label" id="task-grid-label" hidden>目标净供电功率（MW）<input id="task-grid-target" type="number" min="0" step="any" value="6" disabled required></label>
+              <fieldset id="task-inputs"><legend>目标设定值</legend><div class="decision-fields decision-input-grid">
+                <label>燃料<select id="task-fuel"><option value="dt">D–T</option><option value="dhe3">D–³He</option></select></label>
+                <label>中心电子温度 Tₑ（keV）<input id="task-te" type="number" min="2" max="80" step="any" required></label>
+                <label>中心离子温度 Tᵢ（keV）<input id="task-ti" type="number" min="2" max="80" step="any" required></label>
+                <label>中心电子密度（×10¹⁹ m⁻³）<input id="task-ne" type="number" min="2" max="30" step="any" required></label>
+              </div></fieldset>
+              <label class="decision-label">需求说明<textarea id="task-text" rows="3" maxlength="600" required placeholder="说明这次调整的目标与需要关注的问题"></textarea></label>
+              <p class="decision-help">按数值输入生成模型方案；说明文字用于记录，不由大模型解析。生成方案不会改变装置运行状态。</p>
+              <div class="decision-actions"><button class="button button-accent" id="task-generate" type="submit" disabled>生成候选方案</button><button class="button" type="button" id="task-reload-device" disabled>重新读取装置设定</button></div>
+            </form>
+            <section class="panel" aria-labelledby="decision-baseline-title"><div class="panel-heading"><h2 id="decision-baseline-title">当前装置参考</h2><span class="decision-help" id="task-source-status">正在读取装置目录</span></div><div id="task-current-state" class="decision-snapshot"></div></section>
+            <section class="decision-candidates" aria-labelledby="plans-heading"><div class="panel-heading"><div><h2 id="plans-heading">候选方案与风险说明</h2><p class="decision-help">设定工况估算不等于脉冲瞬时出力，也不构成物理稳定性验证。</p></div><button class="button button-accent" type="button" id="task-open-approval" disabled>进入审批与执行</button></div><p class="decision-empty" id="task-empty">提交需求后，在这里比较候选参数、估算功率和执行条件。</p><div class="decision-recommendation" id="task-recommendation" hidden></div><div id="task-candidates" class="decision-plans"></div></section>
+          </div>
+          <aside class="panel decision-history"><div class="panel-heading"><h2>任务记录</h2><span id="task-history-count" class="event-count">0 条</span></div><p class="decision-help">记录由当前服务进程保存，刷新页面后可重新读取；服务重启会清空。</p><p id="task-history-empty" class="decision-empty">暂时没有任务。</p><ol id="task-history-list"></ol></aside>
+        </div>
+      </section>
+      <section id="view-approval" aria-labelledby="approval-heading" hidden>
+        <div class="page-heading"><div><p class="decision-eyebrow">HUMAN DECISION · EXECUTION RECEIPT</p><h1 id="approval-heading">审批与执行</h1><p>核对方案、风险和操作范围，审批后读取执行回执。</p></div><button class="button" type="button" data-view="tasks">返回任务与方案</button></div>
+        <p class="decision-message" id="approval-message" role="status" aria-live="polite" hidden></p>
+        <section class="panel decision-task-picker"><label class="decision-label">审批任务<select id="approval-task-select" disabled><option value="">暂无任务</option></select></label><button class="button" type="button" id="approval-refresh">刷新状态</button><button class="button" type="button" id="task-export" disabled>导出当前任务记录</button></section>
+        <p id="approval-empty" class="panel decision-empty">先到“任务与方案”提交需求，或从任务记录选择一项。</p>
+        <div id="approval-content" hidden>
+          <section class="panel decision-review"><div class="panel-heading"><div><h2 id="approval-task-title"></h2><p class="decision-help" id="approval-task-meta"></p></div><span id="approval-task-status" class="decision-tag"></span></div><p id="approval-task-description"></p><div id="approval-selected-plan"></div><label class="decision-label">审批备注（选填）<textarea id="approval-note" rows="2" maxlength="600" placeholder="记录批准、驳回或需要重新评估的原因"></textarea></label><p class="decision-help" id="approval-execution-hint"></p><div class="decision-actions"><button id="task-approve" class="button button-accent" type="button" disabled>批准并执行</button><button id="task-reject" class="button" type="button" disabled>驳回任务</button></div></section>
+          <section class="panel decision-result"><div class="panel-heading"><h2>执行结果与前后对比</h2></div><p class="decision-help" id="task-execution-empty">尚无执行回执，当前运行值不会因查看方案而改变。</p><div id="task-execution-result"></div></section>
+          <section class="panel decision-audit"><div class="panel-heading"><h2>方案、审批与执行记录</h2></div><ol id="task-audit-list"></ol></section>
+        </div>
+      </section>
       <section id="view-replay" aria-labelledby="replay-heading" hidden>
         <div class="page-heading">
           <div><h1 id="replay-heading">决策回放</h1><p id="replay-device"></p></div>
@@ -106,6 +151,8 @@
           <section class="panel">
             <h2>数据与时钟</h2>
             <p>Agent 读取当前数字孪生的数据。撕裂模和保护时序属于演示设定，回放展示事件发生时记录的装置快照。</p>
+            <p>任务与方案使用同一后端模型计算设定工况。人类批准后才应用已选方案；版本、阶段或保护状态发生变化时，需要重新生成任务。审批记录保存在当前服务进程中。</p>
+            <p>单装置操作与电网调度分别对接。当前电网任务只形成规划草稿，执行接口未接通。生产身份权限、真实安全校验和电网策略仍需正式后端提供。</p>
           </section>
         </div>
       </section>
