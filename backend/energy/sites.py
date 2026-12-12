@@ -20,19 +20,20 @@ class Station:
     devices: tuple[str, ...]
     net_fraction: float
     reserve_mw: float
+    city_load_mw: float = 0.0
 
 
 STATIONS: tuple[Station, ...] = (
-    Station("station-01", "宁波聚变电站", "宁波", ("tokamak-01",), 0.94, 80.0),
-    Station("station-02", "合肥聚变电站", "合肥", ("tokamak-02",), 0.89, 60.0),
-    Station("station-03", "成都聚变电站", "成都", ("stellarator-01",), 0.91, 45.0),
-    Station("station-04", "西安聚变电站", "西安", ("frc-01",), 0.87, 50.0),
-    Station("station-05", "深圳聚变电站", "深圳", (), 0.96, 100.0),
-    Station("station-06", "包头聚变电站", "包头", (), 0.85, 30.0),
-    Station("station-07", "上海聚变电站", "上海", (), 0.92, 70.0),
-    Station("station-08", "武汉聚变电站", "武汉", (), 0.88, 55.0),
-    Station("station-09", "兰州聚变电站", "兰州", (), 0.86, 40.0),
-    Station("station-10", "青岛聚变电站", "青岛", (), 0.93, 65.0),
+    Station("station-01", "宁波聚变电站", "宁波", ("tokamak-01",), 0.94, 80.0, 0.55),
+    Station("station-02", "合肥聚变电站", "合肥", ("tokamak-02",), 0.89, 60.0, 0.03),
+    Station("station-03", "成都聚变电站", "成都", ("stellarator-01",), 0.91, 45.0, 3.60),
+    Station("station-04", "西安聚变电站", "西安", ("frc-01",), 0.87, 50.0, 0.07),
+    Station("station-05", "深圳聚变电站", "深圳", (), 0.96, 100.0, 0.28),
+    Station("station-06", "包头聚变电站", "包头", (), 0.85, 30.0, 0.09),
+    Station("station-07", "上海聚变电站", "上海", (), 0.92, 70.0, 0.26),
+    Station("station-08", "武汉聚变电站", "武汉", (), 0.88, 55.0, 0.16),
+    Station("station-09", "兰州聚变电站", "兰州", (), 0.86, 40.0, 0.06),
+    Station("station-10", "青岛聚变电站", "青岛", (), 0.93, 65.0, 0.10),
 )
 
 

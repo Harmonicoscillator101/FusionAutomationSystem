@@ -54,6 +54,10 @@ class SitesTest(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(first["stations"][0]["id"], STATIONS[0].id)
 
+    def test_city_load_configuration(self) -> None:
+        self.assertEqual(next(station for station in STATIONS if station.id == "station-03").city_load_mw, 3.60)
+        self.assertAlmostEqual(sum(station.city_load_mw for station in STATIONS), 5.20, places=6)
+
 
 if __name__ == "__main__":
     unittest.main()
