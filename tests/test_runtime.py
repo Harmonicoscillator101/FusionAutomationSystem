@@ -124,6 +124,27 @@ class RuntimeTest(unittest.TestCase):
         runtime.step(21600.5, gross)
         self.assertGreater(runtime.snapshot()["stations"][0]["shortfall_mw"], 0.0)
 
+    def test_repeated_events_do_not_ratchet_demand(self) -> None:
+        """反复注入不得把合同负荷越抬越高。"""
+
+        gross = {device_id: 100.0 for station in STATIONS for device_id in station.devices}
+        for index in range(30):
+            runtime.step(index * 0.5, gross)
+        baseline = runtime.snapshot()["totals"]["demand_mw"]
+        self.assertGreater(baseline, 0.0)
+        for round_index in range(12):
+            start = 15.0 + round_index * 12.0
+            runtime.inject(
+                InjectedEvent(
+                    f"trip{round_index}", "device_trip", STATIONS[0].id,
+                    "tokamak-01", start, 2.0, 0.8,
+                )
+            )
+            for index in range(20):
+                runtime.step(start + index * 0.5, gross)
+        final = runtime.snapshot()["totals"]["demand_mw"]
+        self.assertLess(final, baseline * 1.15)
+
 
 if __name__ == "__main__":
     unittest.main()

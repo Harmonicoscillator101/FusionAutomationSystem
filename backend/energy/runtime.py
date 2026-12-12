@@ -25,6 +25,7 @@ from .sites import STATIONS, station_net_mw
 
 
 TICK_SECONDS = 0.5
+WARMUP_SECONDS = 10.0
 
 
 @dataclass
@@ -33,6 +34,7 @@ class StationRuntime:
     soc: float
     capacity_mwh: float
     contracted_load_mw: float = 0.0
+    baseline_load_mw: float = 0.0
     dwell_seconds: float = 0.0
     level: int = 0
     shortfall_mw: float = 0.0
@@ -84,13 +86,24 @@ def step(now: float, device_gross_mw: dict[str, float]) -> None:
             }
             net = station_net_mw(station, effective) * net_factor(_events, now, station.id)
             target_load = net * 0.95
-            if rt.contracted_load_mw <= 0.0:
-                rt.contracted_load_mw = target_load
-            elif target_load > rt.contracted_load_mw:
-                rt.contracted_load_mw = target_load
+            # 合同负荷只由开局时的机组出力定一次，之后围绕它衰减与恢复，
+            # 绝不追随后续的发电峰值——否则长时间运行会被脉冲反复抬高，
+            # 全网需求单向棘轮上涨，分级判定随之失真。
+            if rt.baseline_load_mw <= 0.0 or (
+                elapsed < WARMUP_SECONDS and target_load > rt.baseline_load_mw
+            ):
+                rt.baseline_load_mw = max(target_load, 0.01)
+                rt.contracted_load_mw = rt.baseline_load_mw
+            elif rt.contracted_load_mw < rt.baseline_load_mw:
+                rt.contracted_load_mw = min(
+                    rt.baseline_load_mw,
+                    rt.contracted_load_mw + rt.contracted_load_mw * 0.005,
+                )
             else:
                 # 断供时负荷缓慢衰减，不瞬间归零；这是演示用的负荷惯性。
-                rt.contracted_load_mw -= rt.contracted_load_mw * 0.002
+                rt.contracted_load_mw = max(
+                    0.0, rt.contracted_load_mw - rt.contracted_load_mw * 0.002
+                )
             demand = city_load_mw(rt.contracted_load_mw, elapsed) * load_factor(_events, now, station.id)
             if not storage_available(_events, now, station.id):
                 capacity, power = 0.0, 0.0
