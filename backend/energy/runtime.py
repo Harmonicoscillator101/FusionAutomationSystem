@@ -21,11 +21,11 @@ from .balance import (
     dispatch_metrics,
 )
 from .events import InjectedEvent, generation_factor, load_factor, net_factor, storage_available
+from . import grid
 from .sites import STATIONS, station_net_mw
 
 
 TICK_SECONDS = 0.5
-WARMUP_SECONDS = 10.0
 
 
 @dataclass
@@ -34,7 +34,6 @@ class StationRuntime:
     soc: float
     capacity_mwh: float
     contracted_load_mw: float = 0.0
-    baseline_load_mw: float = 0.0
     dwell_seconds: float = 0.0
     level: int = 0
     shortfall_mw: float = 0.0
@@ -64,6 +63,7 @@ def _ensure_runtimes(now: float) -> None:
                 station_id=station.id,
                 soc=0.9,
                 capacity_mwh=station.reserve_mw * 4.0,
+                contracted_load_mw=station.city_load_mw,
                 last_update=now,
             )
 
@@ -76,6 +76,8 @@ def step(now: float, device_gross_mw: dict[str, float]) -> None:
         _ensure_runtimes(now)
         _events[:] = [event for event in _events if not event.expired(now)]
         elapsed = now - (_started if _started is not None else now)
+        net_by_station: dict[str, float] = {}
+        demand_by_station: dict[str, float] = {}
         for station in STATIONS:
             rt = _runtimes[station.id]
             raw = {device_id: device_gross_mw.get(device_id, 0.0) for device_id in station.devices}
@@ -85,33 +87,30 @@ def step(now: float, device_gross_mw: dict[str, float]) -> None:
                 for device_id, value in raw.items()
             }
             net = station_net_mw(station, effective) * net_factor(_events, now, station.id)
-            target_load = net * 0.95
-            # 合同负荷只由开局时的机组出力定一次，之后围绕它衰减与恢复，
-            # 绝不追随后续的发电峰值——否则长时间运行会被脉冲反复抬高，
-            # 全网需求单向棘轮上涨，分级判定随之失真。
-            if rt.baseline_load_mw <= 0.0 or (
-                elapsed < WARMUP_SECONDS and target_load > rt.baseline_load_mw
-            ):
-                rt.baseline_load_mw = max(target_load, 0.01)
-                rt.contracted_load_mw = rt.baseline_load_mw
-            elif rt.contracted_load_mw < rt.baseline_load_mw:
-                rt.contracted_load_mw = min(
-                    rt.baseline_load_mw,
-                    rt.contracted_load_mw + rt.contracted_load_mw * 0.005,
-                )
+            base = station.city_load_mw
+            if rt.contracted_load_mw <= 0.0:
+                rt.contracted_load_mw = base
+            elif rt.contracted_load_mw < base:
+                rt.contracted_load_mw = min(base, rt.contracted_load_mw * 1.005)
             else:
-                # 断供时负荷缓慢衰减，不瞬间归零；这是演示用的负荷惯性。
-                rt.contracted_load_mw = max(
-                    0.0, rt.contracted_load_mw - rt.contracted_load_mw * 0.002
-                )
+                rt.contracted_load_mw = max(0.0, rt.contracted_load_mw * 0.998)
             demand = city_load_mw(rt.contracted_load_mw, elapsed) * load_factor(_events, now, station.id)
+            rt.net_mw = net
+            rt.demand_mw = demand
+            net_by_station[station.id] = net
+            demand_by_station[station.id] = demand
+
+        settled = grid.settle(grid.injections_from(net_by_station, demand_by_station))
+        for station in STATIONS:
+            rt = _runtimes[station.id]
+            available = rt.net_mw + settled["stations"][station.id]["import_mw"]
             if not storage_available(_events, now, station.id):
                 capacity, power = 0.0, 0.0
             else:
                 capacity = max(1.0, rt.contracted_load_mw * 2.0)
                 power = max(0.05, rt.contracted_load_mw * 0.3)
             metrics = dispatch_metrics(
-                net, demand, rt.soc, capacity, power, TICK_SECONDS
+                available, rt.demand_mw, rt.soc, capacity, power, TICK_SECONDS
             )
             rt.capacity_mwh = capacity
             # 越限只在确有缺口或储能触底时累积，恢复供需后必须清零。
@@ -133,8 +132,6 @@ def step(now: float, device_gross_mw: dict[str, float]) -> None:
             rt.level = verdict["level"]
             rt.shortfall_mw = metrics["shortfall_mw"]
             rt.delivered_mw = metrics["delivered_mw"]
-            rt.demand_mw = demand
-            rt.net_mw = net
             rt.soc = metrics["soc"]
             rt.last_update = now
             rt.actions = autonomous_actions(verdict["level"], metrics["gap_mw"], station.city)
@@ -160,6 +157,9 @@ def snapshot() -> dict:
                     "active_event_count": 0,
                 },
             }
+        net_by_station = {station.id: _runtimes[station.id].net_mw for station in STATIONS}
+        demand_by_station = {station.id: _runtimes[station.id].demand_mw for station in STATIONS}
+        settled = grid.settle(grid.injections_from(net_by_station, demand_by_station))
         stations = []
         for station in STATIONS:
             rt = _runtimes[station.id]
@@ -178,6 +178,9 @@ def snapshot() -> dict:
                     "actions": [dict(action) for action in rt.actions],
                     "recent_events": [dict(event) for event in list(rt.events)[-5:]],
                     "active_events": [event.kind for event in _events if event.station_id == station.id],
+                    "import_mw": settled["stations"][station.id]["import_mw"],
+                    "export_mw": settled["stations"][station.id]["export_mw"],
+                    "unmet_mw": settled["stations"][station.id]["unmet_mw"],
                 }
             )
         return {
@@ -190,7 +193,10 @@ def snapshot() -> dict:
                 "max_level": max(item["level"] for item in stations),
                 "station_count": len(stations),
                 "active_event_count": len(_events),
+                "curtailed_mw": settled["curtailed_mw"],
+                "unmet_mw": settled["unmet_total_mw"],
             },
+            "pool": settled["pool"],
         }
 
 

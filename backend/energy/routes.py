@@ -12,6 +12,7 @@ from .sites import STATIONS, network_snapshot, select_stations, station_label
 from .runtime import snapshot as balance_snapshot
 from . import runtime
 from .events import DEFAULT_MAGNITUDE, InjectedEvent, summarize, validate
+from . import grid
 
 
 router = APIRouter(prefix="/api", tags=["energy"])
@@ -67,6 +68,49 @@ def network(stations: int = Query(5, ge=5, le=10)) -> dict:
     payload = build_network_payload(stations, current_device_gross_mw())
     payload["balance"] = balance_snapshot()
     return payload
+
+
+@router.get("/network/lines")
+def network_lines() -> dict:
+    """返回网架拓扑、潮流与各站受送电，供前端绘图。"""
+
+    balance = balance_snapshot()
+    nodes = balance["stations"]
+    if not nodes:
+        lines = [
+            {
+                "a": line.a, "b": line.b, "capacity_mw": line.capacity_mw,
+                "from": line.a, "to": line.b, "flow_mw": 0.0,
+                "magnitude_mw": 0.0, "loading": 0.0, "overloaded": False,
+            }
+            for line in grid.LINES
+        ]
+        pool = {"id": grid.POOL_ID, "x": grid.GEO[grid.POOL_ID][0], "y": grid.GEO[grid.POOL_ID][1], "support_mw": grid.POOL_SUPPORT_MW, "injection_mw": 0.0}
+        return {"tick_seconds": balance["tick_seconds"], "pool": pool, "nodes": [], "lines": lines, "totals": {"flow_mw": 0.0, "max_loading": 0.0, "overloaded_count": 0, "curtailed_mw": 0.0, "unmet_mw": 0.0}}
+    line_data = grid.settle(
+        grid.injections_from(
+            {node["id"]: node["net_mw"] for node in nodes},
+            {node["id"]: node["demand_mw"] for node in nodes},
+        )
+    )
+    result_nodes = []
+    for node in nodes:
+        x, y = grid.GEO[node["id"]]
+        result_nodes.append({key: node[key] for key in ("id", "name", "city", "level", "soc", "net_mw", "demand_mw", "import_mw", "export_mw", "unmet_mw")} | {"x": x, "y": y})
+    lines = line_data["lines"]
+    return {
+        "tick_seconds": balance["tick_seconds"],
+        "pool": {"id": grid.POOL_ID, "x": grid.GEO[grid.POOL_ID][0], "y": grid.GEO[grid.POOL_ID][1], **line_data["pool"]},
+        "nodes": result_nodes,
+        "lines": lines,
+        "totals": {
+            "flow_mw": round(sum(line["magnitude_mw"] for line in lines), 3),
+            "max_loading": max(line["loading"] for line in lines),
+            "overloaded_count": sum(line["overloaded"] for line in lines),
+            "curtailed_mw": line_data["curtailed_mw"],
+            "unmet_mw": line_data["unmet_total_mw"],
+        },
+    }
 
 
 @router.get("/network/stations")
