@@ -102,7 +102,11 @@ def classify_level(shortfall_mw: float, demand_mw: float, soc: float, dwell_seco
         level2_reasons.append(
             f"shortfall_ratio={ratio:.3f} >= {LEVEL2_SHORTFALL_RATIO:.2f}"
         )
-    if soc <= LEVEL2_SOC_FLOOR and dwell_seconds >= LEVEL2_DWELL_SECONDS:
+    if (
+        soc <= LEVEL2_SOC_FLOOR
+        and shortfall_mw > 0
+        and dwell_seconds >= LEVEL2_DWELL_SECONDS
+    ):
         level2_reasons.append(f"soc={soc:.3f} <= {LEVEL2_SOC_FLOOR:.2f}")
     if level2_reasons:
         return {"level": 2, "reasons": level2_reasons, "escalate": True}
@@ -111,6 +115,16 @@ def classify_level(shortfall_mw: float, demand_mw: float, soc: float, dwell_seco
         return {
             "level": 1,
             "reasons": [f"shortfall_ratio={ratio:.3f} >= {LEVEL1_SHORTFALL_RATIO:.2f}"],
+            "escalate": False,
+        }
+    if (
+        soc <= LEVEL2_SOC_FLOOR
+        and shortfall_mw == 0
+        and dwell_seconds >= LEVEL1_DWELL_SECONDS
+    ):
+        return {
+            "level": 1,
+            "reasons": [f"reserve_exhausted soc={soc:.3f} <= {LEVEL2_SOC_FLOOR:.2f}"],
             "escalate": False,
         }
     return {"level": 0, "reasons": [], "escalate": False}

@@ -1,14 +1,30 @@
 """电站网络的纯 payload 构建函数与 HTTP 路由。"""
 
-from fastapi import APIRouter, Query
+from time import monotonic
+from uuid import uuid4
+
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..digital_twin import DEVICES, current_state, device_metadata, state_lock, utc_timestamp
 from ..plasma import calculate_outputs, equilibrium_volumes
 from .sites import STATIONS, network_snapshot, select_stations, station_label
 from .runtime import snapshot as balance_snapshot
+from . import runtime
+from .events import DEFAULT_MAGNITUDE, InjectedEvent, summarize, validate
 
 
-router = APIRouter(prefix="/api/network", tags=["energy"])
+router = APIRouter(prefix="/api", tags=["energy"])
+
+
+class InjectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str
+    station: str
+    device: str | None = None
+    duration_seconds: float = Field(default=20.0, ge=5.0, le=120.0)
+    magnitude: float | None = None
 
 
 def current_device_gross_mw() -> dict[str, float]:
@@ -44,7 +60,7 @@ def build_network_payload(count: int, device_gross_mw: dict[str, float]) -> dict
     }
 
 
-@router.get("")
+@router.get("/network")
 def network(stations: int = Query(5, ge=5, le=10)) -> dict:
     """返回指定数量电站的当前网络快照。"""
 
@@ -53,7 +69,7 @@ def network(stations: int = Query(5, ge=5, le=10)) -> dict:
     return payload
 
 
-@router.get("/stations")
+@router.get("/network/stations")
 def station_configs() -> list[dict]:
     """返回全部电站的静态配置。"""
 
@@ -69,3 +85,42 @@ def station_configs() -> list[dict]:
         }
         for station in STATIONS
     ]
+
+
+@router.post("/inject")
+def inject_event(request: InjectRequest) -> dict:
+    magnitude = (
+        request.magnitude
+        if request.magnitude is not None
+        else DEFAULT_MAGNITUDE.get(request.kind, 0.5)
+    )
+    try:
+        validate(request.station, request.device, request.kind, magnitude)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    started = monotonic()
+    event = InjectedEvent(
+        uuid4().hex,
+        request.kind,
+        request.station,
+        request.device,
+        started,
+        request.duration_seconds,
+        magnitude,
+    )
+    runtime.inject(event)
+    return {
+        "id": event.id,
+        "kind": event.kind,
+        "station": event.station_id,
+        "device": event.device_id,
+        "duration_seconds": event.duration_seconds,
+        "magnitude": event.magnitude,
+        "expires_at_seconds": started + event.duration_seconds,
+    }
+
+
+@router.get("/inject")
+def injected_events() -> dict:
+    now = monotonic()
+    return {"events": summarize(runtime.active_events(now), now)}

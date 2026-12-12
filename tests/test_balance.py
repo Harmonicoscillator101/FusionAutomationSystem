@@ -59,7 +59,13 @@ class BalanceTest(unittest.TestCase):
         self.assertEqual(classify_level(8.0, 100.0, 0.8, 3.5)["level"], 1)
 
     def test_level2_soc_floor(self) -> None:
-        result = classify_level(0.0, 100.0, 0.10, 1.2)
+        self.assertEqual(classify_level(0.0, 100.0, 0.10, 1.2)["level"], 0)
+        result = classify_level(0.0, 100.0, 0.10, 3.5)
+        self.assertEqual(result["level"], 1)
+        self.assertTrue(any("reserve_exhausted" in reason for reason in result["reasons"]))
+
+    def test_soc_floor_with_shortfall_is_level2(self) -> None:
+        result = classify_level(5.0, 100.0, 0.10, 1.2)
         self.assertEqual(result["level"], 2)
 
     def test_zero_demand_safe(self) -> None:

@@ -20,6 +20,7 @@ from .balance import (
     classify_level,
     dispatch_metrics,
 )
+from .events import InjectedEvent, generation_factor, load_factor, net_factor, storage_available
 from .sites import STATIONS, station_net_mw
 
 
@@ -45,6 +46,7 @@ class StationRuntime:
 
 _lock = threading.Lock()
 _runtimes: dict[str, StationRuntime] = {}
+_events: list[InjectedEvent] = []
 _started: float | None = None
 
 
@@ -70,10 +72,17 @@ def step(now: float, device_gross_mw: dict[str, float]) -> None:
     with _lock:
         first_step = not _runtimes
         _ensure_runtimes(now)
+        _events[:] = [event for event in _events if not event.expired(now)]
         elapsed = now - (_started if _started is not None else now)
         for station in STATIONS:
             rt = _runtimes[station.id]
-            net = station_net_mw(station, device_gross_mw)
+            raw = {device_id: device_gross_mw.get(device_id, 0.0) for device_id in station.devices}
+            gen_factor, cut = generation_factor(_events, now, station.id)
+            effective = {
+                device_id: (0.0 if device_id in cut else value * gen_factor)
+                for device_id, value in raw.items()
+            }
+            net = station_net_mw(station, effective) * net_factor(_events, now, station.id)
             target_load = net * 0.95
             if rt.contracted_load_mw <= 0.0:
                 rt.contracted_load_mw = target_load
@@ -82,9 +91,12 @@ def step(now: float, device_gross_mw: dict[str, float]) -> None:
             else:
                 # 断供时负荷缓慢衰减，不瞬间归零；这是演示用的负荷惯性。
                 rt.contracted_load_mw -= rt.contracted_load_mw * 0.002
-            demand = city_load_mw(rt.contracted_load_mw, elapsed)
-            capacity = max(1.0, rt.contracted_load_mw * 2.0)
-            power = max(0.05, rt.contracted_load_mw * 0.3)
+            demand = city_load_mw(rt.contracted_load_mw, elapsed) * load_factor(_events, now, station.id)
+            if not storage_available(_events, now, station.id):
+                capacity, power = 0.0, 0.0
+            else:
+                capacity = max(1.0, rt.contracted_load_mw * 2.0)
+                power = max(0.05, rt.contracted_load_mw * 0.3)
             metrics = dispatch_metrics(
                 net, demand, rt.soc, capacity, power, TICK_SECONDS
             )
@@ -114,8 +126,8 @@ def step(now: float, device_gross_mw: dict[str, float]) -> None:
             rt.last_update = now
             rt.actions = autonomous_actions(verdict["level"], metrics["gap_mw"], station.city)
             if metrics["delivered_mw"] == 0 and rt.soc < 1.0:
-                # 演示用慢回充，每个 tick 补 0.1%，不模拟真实充放电效率。
-                rt.soc = min(1.0, rt.soc + 0.001)
+                # 演示用快回充，每个 tick 补 1%，不模拟真实充放电效率。
+                rt.soc = min(1.0, rt.soc + 0.01)
 
 
 def snapshot() -> dict:
@@ -132,6 +144,7 @@ def snapshot() -> dict:
                     "net_mw": 0.0,
                     "max_level": 0,
                     "station_count": 0,
+                    "active_event_count": 0,
                 },
             }
         stations = []
@@ -151,6 +164,7 @@ def snapshot() -> dict:
                     "delivered_mw": round(rt.delivered_mw, 3),
                     "actions": [dict(action) for action in rt.actions],
                     "recent_events": [dict(event) for event in list(rt.events)[-5:]],
+                    "active_events": [event.kind for event in _events if event.station_id == station.id],
                 }
             )
         return {
@@ -162,6 +176,7 @@ def snapshot() -> dict:
                 "net_mw": round(sum(item["net_mw"] for item in stations), 3),
                 "max_level": max(item["level"] for item in stations),
                 "station_count": len(stations),
+                "active_event_count": len(_events),
             },
         }
 
@@ -189,4 +204,19 @@ def _reset_for_tests() -> None:
     global _started
     with _lock:
         _runtimes.clear()
+        _events.clear()
         _started = None
+
+
+def inject(event: InjectedEvent) -> None:
+    """加入一个扰动；过期清理由下一次 step 负责。"""
+
+    with _lock:
+        _events.append(event)
+
+
+def active_events(now: float) -> list[InjectedEvent]:
+    """返回当前未过期事件的拷贝。"""
+
+    with _lock:
+        return [event for event in _events if not event.expired(now)]

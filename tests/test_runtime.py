@@ -1,6 +1,7 @@
 import unittest
 
 from backend.energy import runtime
+from backend.energy.events import InjectedEvent
 from backend.energy.sites import STATIONS
 
 
@@ -95,6 +96,33 @@ class RuntimeTest(unittest.TestCase):
         for now in times:
             runtime.step(now, {})
         self.assertEqual(first, runtime.snapshot())
+
+    def test_inject_device_trip_raises_level2(self) -> None:
+        gross = {device_id: 100.0 for station in STATIONS for device_id in station.devices}
+        for index in range(10):
+            runtime.step(index * 0.5, gross)
+        runtime.inject(InjectedEvent("trip", "device_trip", STATIONS[0].id, "tokamak-01", 5.0, 20.0, 0.8))
+        for index in range(10, 14):
+            runtime.step(index * 0.5, gross)
+        self.assertEqual(runtime.snapshot()["totals"]["max_level"], 2)
+
+    def test_event_expires_and_recovers(self) -> None:
+        gross = {device_id: 100.0 for station in STATIONS for device_id in station.devices}
+        for index in range(10):
+            runtime.step(index * 0.5, gross)
+        runtime.inject(InjectedEvent("trip", "device_trip", STATIONS[0].id, "tokamak-01", 5.0, 2.0, 0.8))
+        for index in range(10, 16):
+            runtime.step(index * 0.5, gross)
+        for index in range(16, 22):
+            runtime.step(index * 0.5, gross)
+        self.assertEqual(runtime.snapshot()["totals"]["max_level"], 0)
+
+    def test_storage_fault_makes_shortfall(self) -> None:
+        gross = {device_id: 100.0 for station in STATIONS for device_id in station.devices}
+        runtime.step(0.0, gross)
+        runtime.inject(InjectedEvent("fault", "storage_fault", STATIONS[0].id, None, 21600.5, 20.0, 0.8))
+        runtime.step(21600.5, gross)
+        self.assertGreater(runtime.snapshot()["stations"][0]["shortfall_mw"], 0.0)
 
 
 if __name__ == "__main__":
