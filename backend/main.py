@@ -10,6 +10,7 @@ from starlette.exceptions import HTTPException
 from .digital_twin import DEVICES, router as digital_twin_router
 from .demo import TICK_SECONDS, router as demo_router, tick
 from .device_agents import router as device_agents_router
+from .energy.routes import router as energy_router
 
 WEB_DIR = Path(__file__).resolve().parents[1] / "web"
 
@@ -33,6 +34,7 @@ app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
 app.include_router(digital_twin_router)
 app.include_router(demo_router)
 app.include_router(device_agents_router)
+app.include_router(energy_router)
 
 
 @app.get("/", include_in_schema=False)

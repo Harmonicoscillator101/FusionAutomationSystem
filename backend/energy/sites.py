@@ -29,6 +29,10 @@ STATIONS: tuple[Station, ...] = (
     Station("station-04", "西安聚变电站", "西安", ("frc-01",), 0.87, 50.0),
     Station("station-05", "深圳聚变电站", "深圳", (), 0.96, 100.0),
     Station("station-06", "包头聚变电站", "包头", (), 0.85, 30.0),
+    Station("station-07", "上海聚变电站", "上海", (), 0.92, 70.0),
+    Station("station-08", "武汉聚变电站", "武汉", (), 0.88, 55.0),
+    Station("station-09", "兰州聚变电站", "兰州", (), 0.86, 40.0),
+    Station("station-10", "青岛聚变电站", "青岛", (), 0.93, 65.0),
 )
 
 
@@ -42,11 +46,11 @@ def station_by_id(station_id: str) -> Station:
 
 
 def select_stations(count: int) -> tuple[Station, ...]:
-    """按配置顺序选择指定数量的电站，超过配置数量时循环复用。"""
+    """按配置顺序选择指定数量且不重复的电站。"""
 
     if not 5 <= count <= 10:
         raise ValueError("station count must be in the range 5..10")
-    return tuple(STATIONS[index % len(STATIONS)] for index in range(count))
+    return STATIONS[:count]
 
 
 def _non_negative(value: float) -> float:
