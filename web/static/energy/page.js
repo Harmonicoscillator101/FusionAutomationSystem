@@ -4,6 +4,7 @@ const LEVEL_LABELS = ["正常", "一级告警", "二级紧急"];
 const HISTORY_SECONDS = 90;
 const history = [];
 const dischargeHistory = [];
+const socHistory = [];
 const injected = new Map();
 const KIND_NOTES = {
   device_trip: "切断该站指定装置的出力，净出力直接归零；幅值滑杆对本事件无效。",
@@ -13,6 +14,11 @@ const KIND_NOTES = {
   fuel_interrupt: "该站装置出力只保留 20%（固定折减，幅值滑杆无效）。",
 };
 const MAGNITUDE_KINDS = new Set(["line_limit", "load_surge"]);
+const LEFT_STEPS = [0.4, 0.8, 1.2, 1.6, 2.4, 3.2, 4, 6, 8, 12];
+const RIGHT_STEPS = [0.2, 0.4, 0.8, 1.2, 1.6, 2.4, 3.2, 4];
+let axisScale = { left: 0.4, right: 0.2 };
+let axisNotice = null;
+let socCanvasSize = { w: 0, h: 0, ratio: 0 };
 const eventLog = [];
 let stationCache = [];
 let networkLevel = 0;
@@ -163,10 +169,27 @@ function drawChart() {
   const plotW = width - padL - padR, plotH = height - padT - padB;
   const peak = history.reduce((best, value) => Math.max(best, value), 0);
   const dischargePeak = dischargeHistory.reduce((best, value) => Math.max(best, value), 0);
-  /* 固定量程：正常态也不会把 0 线放大成一条“贴底曲线”，超量程时按档位抬一档 */
-  const pickScale = (value, steps, floor) => steps.find((step) => step >= value) || steps[steps.length - 1];
-  const max = pickScale(peak * 1.15, [3, 4, 6, 9], 3);
-  const dischargeMax = pickScale(dischargePeak * 1.15, [1, 1.5, 2, 3], 1);
+  /* 量程跟着功率自己走：涨了立刻抬档，回落要跌到当前量程的 45% 以下才缩，避免来回跳 */
+  const chooseScale = (value, current, steps) => {
+    const need = Math.max(value * 1.12, steps[0]);
+    if (need > current) return steps.find((step) => step >= need) || steps[steps.length - 1];
+    if (need < current * 0.45) return steps.find((step) => step >= need) || steps[0];
+    return current;
+  };
+  const nextScale = {
+    left: chooseScale(peak, axisScale.left, LEFT_STEPS),
+    right: chooseScale(dischargePeak, axisScale.right, RIGHT_STEPS),
+  };
+  if (nextScale.left !== axisScale.left || nextScale.right !== axisScale.right) {
+    const prev = axisScale;
+    axisScale = nextScale;
+    const changed = nextScale.left !== prev.left
+      ? `缺口量程 0–${nextScale.left.toFixed(1)} MW`
+      : `放电量程 0–${nextScale.right.toFixed(1)} MW`;
+    axisNotice = { text: `已自动切到最适合观看的量程 · ${changed}`, until: Date.now() + 3200 };
+  }
+  const max = axisScale.left;
+  const dischargeMax = axisScale.right;
 
   ctx.strokeStyle = "rgba(127,227,207,.10)";
   ctx.lineWidth = 1;
@@ -209,6 +232,26 @@ function drawChart() {
     ctx.fillText(`−${s} s`, x, height - 8);
   }
   ctx.textAlign = "left";
+
+  /* 量程切换提示：画在图内，切换后停留约 3 秒，够观众看见 */
+  updateChartNote();
+  if (axisNotice && Date.now() < axisNotice.until) {
+    ctx.font = "12px ui-monospace, Consolas, monospace";
+    const text = axisNotice.text;
+    const textW = ctx.measureText(text).width;
+    const boxW = Math.min(plotW, textW + 20);
+    const boxX = padL + (plotW - boxW) / 2;
+    const boxY = padT + 6;
+    ctx.fillStyle = "rgba(6,19,26,.94)";
+    ctx.fillRect(boxX, boxY, boxW, 24);
+    ctx.strokeStyle = "rgba(127,227,207,.55)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(boxX + .5, boxY + .5, boxW - 1, 23);
+    ctx.fillStyle = "#7fe3cf";
+    ctx.textAlign = "center";
+    ctx.fillText(text, padL + plotW / 2, boxY + 16, boxW - 12);
+    ctx.textAlign = "left";
+  }
 
   if (!history.length) return;
 
@@ -280,8 +323,92 @@ function drawChart() {
   }
 }
 
+function updateChartNote() {
+  const note = $("chart-note");
+  const now = Date.now();
+  if (axisNotice && now < axisNotice.until) {
+    note.textContent = `已自动切换量程 · 0–${axisScale.left.toFixed(1)} MW`;
+    note.classList.add("is-fresh");
+  } else {
+    note.textContent = `每 500 ms 更新 · 量程 0–${axisScale.left.toFixed(1)} MW`;
+    note.classList.remove("is-fresh");
+  }
+}
+
+/* —— SOC 带图：把放电与每拍 1% 的回充画出来 —— */
+function drawSocChart() {
+  const canvas = $("soc-chart");
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  const ratio = window.devicePixelRatio || 1;
+  const width = Math.max(260, rect.width);
+  const height = Math.max(56, rect.height);
+  if (socCanvasSize.w !== width || socCanvasSize.h !== height || socCanvasSize.ratio !== ratio) {
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+    socCanvasSize = { w: width, h: height, ratio };
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  const padL = 44, padR = 46, padT = 8, padB = 14;
+  const plotW = width - padL - padR, plotH = height - padT - padB;
+  if (plotH <= 4) return;
+
+  ctx.font = "10px ui-monospace, Consolas, monospace";
+  [1, 0.5, 0].forEach((value, index) => {
+    const y = padT + plotH * index / 2;
+    ctx.strokeStyle = "rgba(127,227,207,.09)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(padL, y);
+    ctx.lineTo(padL + plotW, y);
+    ctx.stroke();
+    ctx.fillStyle = "rgba(139,166,162,.6)";
+    ctx.fillText(`${(value * 100).toFixed(0)}%`, 8, y + 3);
+  });
+  if (!socHistory.length) return;
+
+  const slots = HISTORY_SECONDS * 2;
+  const xAt = (index) => padL + plotW * (1 - (socHistory.length - 1 - index) / (slots - 1));
+  const yAt = (value) => padT + plotH * (1 - value);
+
+  const gradient = ctx.createLinearGradient(0, padT, 0, padT + plotH);
+  gradient.addColorStop(0, "rgba(127,227,207,.20)");
+  gradient.addColorStop(1, "rgba(127,227,207,.02)");
+  ctx.beginPath();
+  ctx.moveTo(xAt(0), padT + plotH);
+  socHistory.forEach((value, index) => ctx.lineTo(xAt(index), yAt(value)));
+  ctx.lineTo(xAt(socHistory.length - 1), padT + plotH);
+  ctx.closePath();
+  ctx.fillStyle = gradient;
+  ctx.fill();
+
+  const last = socHistory[socHistory.length - 1];
+  const tone = last <= 0.15 ? "#f2705c" : last < 0.5 ? "#f0b461" : "#7fe3cf";
+  ctx.beginPath();
+  socHistory.forEach((value, index) => {
+    const x = xAt(index), y = yAt(value);
+    index ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  });
+  ctx.lineWidth = 1.8;
+  ctx.strokeStyle = tone;
+  ctx.shadowColor = tone;
+  ctx.shadowBlur = 6;
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  ctx.beginPath();
+  ctx.arc(xAt(socHistory.length - 1), yAt(last), 2.2, 0, Math.PI * 2);
+  ctx.fillStyle = tone;
+  ctx.fill();
+}
+
+/* 直接重绘：500 ms 一次、画布很小，比排队 rAF 更可靠（窗口失焦时 rAF 会被节流甚至不派发） */
 function scheduleChart() {
-  if (!chartFrame) chartFrame = requestAnimationFrame(() => { chartFrame = 0; drawChart(); });
+  drawChart();
+  drawSocChart();
 }
 
 function logEvent(text, tone) {
@@ -376,10 +503,13 @@ async function refresh() {
     renderStatus(balance.totals);
     renderStations(balance.stations);
     trackLevels(balance.stations);
+    const minSoc = Math.min(...balance.stations.map((item) => safeNumber(item.soc)));
     history.push(safeNumber(balance.totals.shortfall_mw));
     dischargeHistory.push(safeNumber(deliveredTotal));
+    socHistory.push(minSoc);
     while (history.length > HISTORY_SECONDS * 2) history.shift();
     while (dischargeHistory.length > HISTORY_SECONDS * 2) dischargeHistory.shift();
+    while (socHistory.length > HISTORY_SECONDS * 2) socHistory.shift();
     scheduleChart();
     renderEvents(balance.stations);
     $("conn-status").textContent = "已连接 · 500 ms";
