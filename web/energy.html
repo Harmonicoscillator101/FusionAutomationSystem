@@ -38,6 +38,7 @@
         <a href="/">FAS 首页</a><span class="sep">/</span><span class="here">能源中枢</span>
         <span class="spacer"></span>
         <span id="conn-status" role="status">正在连接…</span>
+        <button id="sound-toggle" class="ghost-btn" type="button" aria-pressed="false">声音 · 关</button>
         <button id="fx-toggle" class="ghost-btn" type="button" aria-pressed="true">特效 · 强</button>
       </div>
       <main class="deck-content">
@@ -61,12 +62,22 @@
           <div class="tile" id="tile-delivered"><span>储能放电 MW</span><strong id="total-delivered">0.00</strong><small>缺口时储能顶上的功率</small></div>
         </section>
 
+        <div id="drill-bar" class="drill-bar" hidden>
+          <span class="drill-label"></span>
+          <span class="drill-track"><i></i></span>
+          <span class="drill-remain"></span>
+        </div>
+
         <div class="main-grid">
           <section class="panel table-card">
-            <div class="panel-head"><h2>站级供需</h2><span id="table-note">10 个电站 · MW</span></div>
+            <div class="panel-head">
+              <h2>站级供需</h2>
+              <label class="only-alarm"><input id="only-alarm" type="checkbox"> 只看告警站</label>
+              <span id="table-note">10 个电站 · MW</span>
+            </div>
             <div class="table-scroll">
               <table>
-                <thead><tr><th>电站</th><th>净出力</th><th>受入</th><th>城市负荷</th><th>缺口</th><th>储能</th><th>SOC</th><th>事件</th></tr></thead>
+                <thead><tr><th>电站</th><th>净出力</th><th>受入</th><th>城市负荷</th><th id="th-shortfall" class="sortable" tabindex="0">缺口 <i id="sort-mark"></i></th><th>储能</th><th>SOC</th><th>事件</th></tr></thead>
                 <tbody id="station-rows"></tbody>
               </table>
             </div>
@@ -97,6 +108,18 @@
               <label>时长（秒）<input id="inject-duration" type="number" min="5" max="120" value="20"></label>
               <button id="inject-submit" type="button" disabled>注入</button>
             </div>
+            <div class="presets">
+              <span class="preset-group">时长
+                <button type="button" data-duration="5">5 s</button>
+                <button type="button" data-duration="20">20 s</button>
+                <button type="button" data-duration="45">45 s</button>
+              </span>
+              <span class="preset-group">幅值
+                <button type="button" data-magnitude="0.2">0.20</button>
+                <button type="button" data-magnitude="0.4">0.40</button>
+                <button type="button" data-magnitude="0.8">0.80</button>
+              </span>
+            </div>
             <p id="inject-kind-note" class="kind-note"></p>
             <p id="inject-feedback" role="status" class="feedback"></p>
             <div class="response-note">
@@ -106,7 +129,11 @@
           </section>
 
           <section class="panel events-card">
-            <div class="panel-head"><h2>活跃事件</h2><span>随事件自动恢复</span></div>
+            <div class="panel-head">
+              <h2>活跃事件</h2>
+              <span>随事件自动恢复</span>
+              <button id="export-log" class="ghost-btn small" type="button">导出记录</button>
+            </div>
             <ul id="event-list"><li class="empty-event">暂无活跃事件</li></ul>
             <div class="panel-head history-head"><h2>最近事件</h2><span>本地记录 · 最近 8 条</span></div>
             <ul id="event-history"><li class="empty-event">暂无记录</li></ul>

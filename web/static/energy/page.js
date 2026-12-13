@@ -14,14 +14,18 @@ const KIND_NOTES = {
   fuel_interrupt: "该站装置出力只保留 20%（固定折减，幅值滑杆无效）。",
 };
 const MAGNITUDE_KINDS = new Set(["line_limit", "load_surge"]);
-const LEFT_STEPS = [0.4, 0.8, 1.2, 1.6, 2.4, 3.2, 4, 6, 8, 12];
+const LEFT_STEPS = [0.4, 0.8, 1.2, 1.6, 2.4, 3.2, 4];
 const RIGHT_STEPS = [0.2, 0.4, 0.8, 1.2, 1.6, 2.4, 3.2, 4];
 let axisScale = { left: 0.4, right: 0.2 };
 let axisNotice = null;
 let socCanvasSize = { w: 0, h: 0, ratio: 0 };
 const eventLog = [];
 let stationCache = [];
+let lastStations = [];
 let networkLevel = 0;
+let sortDir = 0;          /* 0 不排序 / 1 缺口降序 / -1 升序 */
+let onlyAlarm = false;
+let soundOn = false;
 let chartFrame = 0;
 let canvasSize = { w: 0, h: 0, ratio: 0 };
 
@@ -104,6 +108,11 @@ function renderStations(stations) {
       row = document.createElement("tr");
       row.dataset.station = station.id;
       row.innerHTML = `<td data-col="name"></td><td data-col="net"></td><td data-col="import"></td><td data-col="demand"></td><td data-col="shortfall"></td><td data-col="storage"></td><td data-col="soc"></td><td data-col="events"></td>`;
+      row.classList.add("clickable");
+      row.title = "点击跳到电网拓扑并定位该站";
+      row.addEventListener("click", () => {
+        location.href = `/network?focus=${row.dataset.station}`;
+      });
       rows.append(row);
     }
     const level = Math.max(0, Math.min(2, Number(station.level) || 0));
@@ -146,6 +155,21 @@ function renderStations(stations) {
     socCell.textContent = `${(soc * 100).toFixed(0)}%`;
     socCell.style.color = soc <= 0.15 ? "var(--red)" : soc < 0.5 ? "var(--amber)" : "";
     row.querySelector('[data-col="events"]').textContent = station.active_events?.map((kind) => EVENT_LABELS[kind] || kind).join("，") || "—";
+    row.classList.toggle("is-alarm", level > 0);
+  });
+
+  /* 排序 + 过滤：只改显示顺序与可见性，不改数据 */
+  const visible = stations.filter((station) => !onlyAlarm || (Number(station.level) || 0) > 0);
+  if (sortDir) {
+    visible.sort((a, b) => {
+      const diff = (Number(b.shortfall_mw) || 0) - (Number(a.shortfall_mw) || 0);
+      return sortDir > 0 ? diff : -diff;
+    });
+  }
+  [...rows.children].forEach((row) => { row.hidden = true; });
+  visible.forEach((station) => {
+    const row = rows.querySelector(`[data-station="${station.id}"]`);
+    if (row) { row.hidden = false; rows.append(row); }
   });
 }
 
@@ -261,12 +285,13 @@ function drawChart() {
     return count + (value > 0.005 && prev <= 0.005 ? 1 : 0);
   }, 0);
   ctx.fillStyle = "rgba(232,246,242,.78)";
-  ctx.fillText(`峰值 ${peak.toFixed(2)} MW · 越限 ${exceedRuns} 次 · 储能放电峰值 ${dischargePeak.toFixed(2)} MW`, padL, 14);
+  const overflow = peak > max + 0.001 ? " · 峰值超出量程" : "";
+  ctx.fillText(`峰值 ${peak.toFixed(2)} MW · 越限 ${exceedRuns} 次 · 储能放电峰值 ${dischargePeak.toFixed(2)} MW${overflow}`, padL, 14);
 
   const slots = HISTORY_SECONDS * 2;                       /* 每 500 ms 一个采样点 */
   const xAt = (index) => padL + plotW * (1 - (history.length - 1 - index) / (slots - 1));
-  const yAt = (value) => padT + plotH * (1 - value / max);
-  const yAtD = (value) => padT + plotH * (1 - value / dischargeMax);
+  const yAt = (value) => padT + plotH * (1 - Math.min(value, max) / max);
+  const yAtD = (value) => padT + plotH * (1 - Math.min(value, dischargeMax) / dischargeMax);
 
   const gradient = ctx.createLinearGradient(0, padT, 0, padT + plotH);
   gradient.addColorStop(0, "rgba(127,227,207,.30)");
@@ -460,8 +485,42 @@ function trackLevels(stations) {
     logEvent("全网恢复正常", "ok");
   } else if (rising) {
     logEvent(`${worst.city} → ${LEVEL_LABELS[maxLevel]}（缺口 ${fixed(worst.shortfall_mw)} MW）`, maxLevel === 2 ? "alarm" : "warn");
+    if (maxLevel === 2) beepAlarm();
   } else {
     logEvent(`等级回落至 ${LEVEL_LABELS[maxLevel]}（最重 ${worst.city} 缺口 ${fixed(worst.shortfall_mw)} MW）`, "warn");
+  }
+}
+
+function renderDrill(stations) {
+  const bar = $("drill-bar");
+  const now = Date.now();
+  const items = [];
+  stations.forEach((station) => (station.active_events || []).forEach((kind) => {
+    const local = injected.get(`${kind}:${station.id}`);
+    const remaining = local ? local.duration - (now - local.started) / 1000 : null;
+    if (remaining !== null && remaining <= 0) return;
+    items.push({ station, kind, remaining, duration: local ? local.duration : null });
+  }));
+  if (!items.length) {
+    bar.hidden = true;
+    return;
+  }
+  const item = items.sort((a, b) => (a.remaining ?? 1e9) - (b.remaining ?? 1e9))[0];
+  const level = Math.max(1, Number(item.station.level) || 1);
+  bar.hidden = false;
+  bar.className = `drill-bar level-${level}`;
+  bar.querySelector(".drill-label").textContent =
+    `${EVENT_LABELS[item.kind] || item.kind} · ${item.station.city}${items.length > 1 ? `（共 ${items.length} 起）` : ""}`;
+  const fillEl = bar.querySelector(".drill-track > i");
+  const remainEl = bar.querySelector(".drill-remain");
+  if (item.remaining === null || !item.duration) {
+    fillEl.style.width = "100%";
+    fillEl.classList.add("is-running");
+    remainEl.textContent = "进行中";
+  } else {
+    fillEl.classList.remove("is-running");
+    fillEl.style.width = `${Math.max(0, Math.min(100, (item.remaining / item.duration) * 100)).toFixed(1)}%`;
+    remainEl.textContent = `剩余 ${item.remaining.toFixed(1)} 秒`;
   }
 }
 
@@ -500,8 +559,10 @@ async function refresh() {
     const deliveredTotal = balance.stations.reduce((sum, item) => sum + safeNumber(item.delivered_mw), 0);
     balance.totals.delivered_mw = deliveredTotal;
     setupStations(balance.stations);
+    lastStations = balance.stations;
     renderStatus(balance.totals);
     renderStations(balance.stations);
+    renderDrill(balance.stations);
     trackLevels(balance.stations);
     const minSoc = Math.min(...balance.stations.map((item) => safeNumber(item.soc)));
     history.push(safeNumber(balance.totals.shortfall_mw));
@@ -548,6 +609,99 @@ $("inject-submit").addEventListener("click", async () => {
     $("inject-feedback").className = "feedback error";
     $("inject-feedback").textContent = error.message;
   }
+});
+
+/* —— 表格排序与只看告警 —— */
+const sortHeader = $("th-shortfall");
+const sortMark = $("sort-mark");
+function cycleSort() {
+  sortDir = sortDir === 0 ? 1 : sortDir === 1 ? -1 : 0;
+  sortMark.textContent = sortDir === 0 ? "" : sortDir > 0 ? "↓" : "↑";
+  sortHeader.classList.toggle("is-sorted", sortDir !== 0);
+  if (lastStations.length) renderStations(lastStations);
+}
+sortHeader.addEventListener("click", cycleSort);
+sortHeader.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" || event.key === " ") { event.preventDefault(); cycleSort(); }
+});
+$("only-alarm").addEventListener("change", () => {
+  onlyAlarm = $("only-alarm").checked;
+  if (lastStations.length) renderStations(lastStations);
+});
+
+/* —— 预设按钮：只省两次拖拽，仍然手动注入 —— */
+document.querySelectorAll(".presets button").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    if (btn.dataset.duration) {
+      $("inject-duration").value = btn.dataset.duration;
+      document.querySelectorAll(".presets button[data-duration]").forEach((el) => el.classList.toggle("is-active", el === btn));
+    } else if (btn.dataset.magnitude) {
+      const slider = $("inject-magnitude");
+      slider.value = btn.dataset.magnitude;
+      $("inject-magnitude-value").textContent = Number(slider.value).toFixed(2);
+      document.querySelectorAll(".presets button[data-magnitude]").forEach((el) => el.classList.toggle("is-active", el === btn));
+    }
+  });
+});
+
+/* 初始把与当前值一致的预设按钮点亮 */
+document.querySelectorAll(".presets button[data-duration]").forEach((el) => {
+  el.classList.toggle("is-active", el.dataset.duration === String(Number($("inject-duration").value)));
+});
+document.querySelectorAll(".presets button[data-magnitude]").forEach((el) => {
+  el.classList.toggle("is-active", el.dataset.magnitude === String(Number($("inject-magnitude").value)));
+});
+
+/* —— 二级提示音：默认关，按钮开启后才响 —— */
+const soundButton = $("sound-toggle");
+let audioCtx = null;
+function beepAlarm() {
+  if (!soundOn) return;
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(880, audioCtx.currentTime);
+    osc.frequency.setValueAtTime(660, audioCtx.currentTime + 0.16);
+    gain.gain.setValueAtTime(0.0001, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.22, audioCtx.currentTime + 0.03);
+    gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.42);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start();
+    osc.stop(audioCtx.currentTime + 0.45);
+  } catch (_) {}
+}
+function applySound(on) {
+  soundOn = on;
+  soundButton.setAttribute("aria-pressed", String(on));
+  soundButton.textContent = on ? "声音 · 开" : "声音 · 关";
+  try { localStorage.setItem("energy:sound", on ? "on" : "off"); } catch (_) {}
+}
+soundButton.addEventListener("click", () => applySound(!soundOn));
+try { if (localStorage.getItem("energy:sound") === "on") applySound(true); } catch (_) {}
+
+/* —— 导出本次演练记录（页面内存里的曲线 + 事件历史） —— */
+$("export-log").addEventListener("click", () => {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const data = {
+    exported_at: new Date().toISOString(),
+    window_seconds: HISTORY_SECONDS,
+    samples: history.map((value, index) => ({
+      shortfall_mw: value,
+      discharge_mw: dischargeHistory[index] ?? null,
+      min_soc: socHistory[index] ?? null,
+    })),
+    log: eventLog,
+  };
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = `energy-drill-${stamp}.json`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 });
 
 const fxButton = $("fx-toggle");

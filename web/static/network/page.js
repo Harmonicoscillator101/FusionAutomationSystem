@@ -4,6 +4,8 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const $ = (id) => document.getElementById(id);
 const LEVEL_LABELS = ["正常", "一级告警", "二级紧急"];
 const DEVICE_STATIONS = new Set(["station-01", "station-02", "station-03", "station-04"]);
+/* 从 /energy 表格点进来时带的定位参数，只做高亮，不改数据 */
+const FOCUS_ID = new URLSearchParams(location.search).get("focus");
 
 /* 站点经纬度：只服务排布（后端 GEO 是归一化示意坐标，这里换成真实落点） */
 const LONLAT = {
@@ -180,6 +182,7 @@ function buildLines() {
     base.setAttribute("class", `map-line loading-${tone}`);
     base.style.strokeWidth = lineWidth(line).toFixed(2);
     if (line.magnitude_mw < 0.02) base.setAttribute("stroke-dasharray", "5 6");
+    if (FOCUS_ID && (line.a === FOCUS_ID || line.b === FOCUS_ID)) base.classList.add("is-focus");
     group.append(base);
 
     const arrow = svgEl("polygon");
@@ -296,8 +299,9 @@ function updateNodes(pos) {
     if (!item || !p) continue;
     const level = Math.max(0, Math.min(2, Number(node.level) || 0));
     item.g.setAttribute("transform", `translate(${p.x.toFixed(1)},${p.y.toFixed(1)})`);
-    item.g.classList.remove("level-0", "level-1", "level-2", "station-has-device", "station-empty");
+    item.g.classList.remove("level-0", "level-1", "level-2", "station-has-device", "station-empty", "is-focus");
     item.g.classList.add(`level-${level}`, DEVICE_STATIONS.has(node.id) ? "station-has-device" : "station-empty");
+    if (FOCUS_ID && node.id === FOCUS_ID) item.g.classList.add("is-focus");
     item.g.setAttribute("aria-label", `${node.city} ${LEVEL_LABELS[level]} 净出力 ${Number(node.net_mw).toFixed(2)} 兆瓦`);
     const r = nodeRadius(node);
     item.core.setAttribute("r", r.toFixed(1));

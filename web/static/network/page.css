@@ -55,6 +55,10 @@
 .map-node:hover .core, .map-node:focus-visible .core { filter: url(#node-glow); }
 .map-node:focus-visible { outline: none; }
 .map-node.level-1 .halo, .map-node.level-2 .halo { opacity: 1; stroke-width: 1.6; }
+/* 从 /energy 点进来的定位高亮：一站亮环 + 相连线路描亮 */
+.map-node.is-focus .beam { stroke: var(--cyan); stroke-width: 1.8; opacity: .85; }
+.map-node.is-focus .halo { stroke: var(--cyan); opacity: 1; stroke-width: 2; }
+.map-line.is-focus { stroke: var(--cyan); stroke-opacity: .8; }
 
 .pool-box { fill: rgba(217, 233, 229, .86); }
 .pool-label { fill: #f2fbf8; font-family: var(--mono); font-size: 12px; font-weight: 600; paint-order: stroke; stroke: rgba(5, 12, 18, .92); stroke-width: 3.4; }

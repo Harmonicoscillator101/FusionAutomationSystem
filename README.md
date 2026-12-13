@@ -142,6 +142,7 @@ Invoke-RestMethod $device
 - 采样间隔 0.5 秒，由 `backend/digital_twin.py` 的 `SAMPLE_INTERVAL_SECONDS` 定义，`backend/demo.py` 的 `TICK_SECONDS` 与之一致；能源侧在 `backend/energy/runtime.py` 独立定义 `TICK_SECONDS = 0.5`。
 - `backend/main.py` 的 `lifespan` 里同时启动 `update_demo` 与 `energy_loop` 两个循环，各自按 0.5 秒推进，不保证严格先后；能源侧每拍读取装置当前毛电功率，最坏情况落后装置一拍。
 - `/energy` 的曲线由页面自己维护 180 个采样槽（`HISTORY_SECONDS * 2` = 90 秒），左侧为 90 秒前、右侧为当前；同一块画布画两条序列：总缺口（左轴，实线）与全网储能放电（右轴，虚线），顶部摘要给出 90 秒内的峰值与越限次数，后端不保存该曲线。纵轴按功率自动选档（0.4 MW 起，涨档立即切换、回落跌到当前量程 45% 以下才缩档），切换时图内弹提示并同步改写卡片右上角说明；卡片底部另有一条“全网最低 SOC / 回充过程”带图，数据同样来自页面的 180 槽缓存。
+- `/energy` 的站级表可点表头按缺口排序、勾选“只看告警站”；点任一行会跳到 `/network?focus=<station-id>`，拓扑页只把该站与相连线路描成青色高亮，不改任何数据。页面的“导出记录”按钮把当前 90 秒采样（缺口、放电、最低 SOC）与最近 8 条事件日志存成 JSON，纯前端产物，不是后端归档。
 - 并网折算使用 `backend/energy/sites.py` 中 `STATIONS` 的分站效率 `net_fraction`（0.85–0.96），不复用 `backend/demo.py` 的 `STATION_NET_FRACTION = 0.9`；后者只服务首页演示的需求预设（`PRESET_DEMAND_FRACTION = 0.95`）。若后续要回到单一常量，只需改 `sites.py` 的取值，不影响 `demo.py`。
 
 ### 已知限制
