@@ -102,6 +102,57 @@ Invoke-RestMethod $device
 
 本模型使用静态 MAST 磁面和预设脉冲包络。冷却是再启动前的等待间隔。全系统演示通过预设事件缩短降功率阶段。热转换滞后、壁材蓄热和磁岛演化属于更高保真模型。现有输入范围用于校验演示设定，装置运行阈值需要按各装置和诊断量另行定义。
 
+## 能源网络与电网拓扑
+
+能源侧把装置毛电功率换算为十座电站的并网净出力，再按树形网架解算潮流、弃电与缺电，并给出两级越限判定。[能源中枢](http://127.0.0.1:8000/energy) 展示站级供需、储能状态与 90 秒缺口曲线，[电网拓扑](http://127.0.0.1:8000/network) 展示网架拓扑与潮流，两页共用深色控制台皮肤，并可互相跳转。
+
+### 能源侧接口
+
+| 请求 | 参数 | 响应键 | 用途 |
+| --- | --- | --- | --- |
+| `GET /api/network` | `stations`（5–10，默认 5） | `query`、`devices`、`network`、`totals`、`balance`、`updated_at` | 站级汇总快照，`balance` 为运行态全量 |
+| `GET /api/network/lines` | 无 | `tick_seconds`、`pool`、`nodes`、`lines`、`totals` | 网架拓扑、每条线路潮流与各站受送电，供 `/network` 绘图 |
+| `GET /api/network/stations` | 无 | `id`、`name`、`city`、`label`、`net_fraction`、`reserve_mw`、`devices` | 十座电站的静态配置 |
+| `POST /api/inject` | `kind`、`station`、`device`、`duration_seconds`（5–120，默认 20）、`magnitude`（0.05–0.95，可选） | `id`、`kind`、`station`、`device`、`duration_seconds`、`magnitude`、`expires_at_seconds` | 注入一次扰动，参数校验失败返回 HTTP 422 |
+| `GET /api/inject` | 无 | `events[]`，每项含 `id`、`kind`、`station_id`、`device_id`、`remaining_seconds`、`magnitude` | 读取当前未过期的扰动 |
+
+扰动类型见 `backend/energy/events.py` 的 `EVENT_KINDS`：`device_trip`、`storage_fault`、`line_limit`、`load_surge`、`fuel_interrupt`；未填 `magnitude` 时取 `DEFAULT_MAGNITUDE`。
+
+### 字段与阈值
+
+线路对象由 `backend/energy/grid.py` 的 `Line` 与 `settle()` 给出，必需字段为 `a`、`b`（两端节点 id，`pool` 表示上级电网）、`capacity_mw`（容量）、`flow_mw`（带符号潮流）、`magnitude_mw`（潮流绝对值）、`loading`（负载率 = 绝对值 / 容量）；另附 `from`、`to`（功率实际流向）与 `overloaded`（`loading > 1.0`）。
+
+站点对象由 `backend/energy/runtime.py` 的 `snapshot()` 给出：`id`、`name`、`city`、`level`、`soc`、`dwell_seconds`、`net_mw`、`demand_mw`、`shortfall_mw`、`delivered_mw`、`actions`、`recent_events`、`active_events`、`import_mw`、`export_mw`、`unmet_mw`。
+
+两级越限的常量全部在 `backend/energy/balance.py`，数值以该文件为准：
+
+| 常量 | 值 | 含义 |
+| --- | --- | --- |
+| `LEVEL1_SHORTFALL_RATIO` | 0.05 | 一级：缺口 / 需求 ≥ 5% |
+| `LEVEL2_SHORTFALL_RATIO` | 0.15 | 二级：缺口 / 需求 ≥ 15% |
+| `LEVEL2_SOC_FLOOR` | 0.15 | 储能低于 15% 且存在缺口时升到二级，无缺口时记一级 |
+| `LEVEL1_DWELL_SECONDS` | 3.0 | 一级越限需持续 3 秒 |
+| `LEVEL2_DWELL_SECONDS` | 1.0 | 二级越限需持续 1 秒 |
+| `POOL_SUPPORT_MW`（`grid.py`） | 0.60 | 上级电网可支撑的净功率，超出部分计弃电或未满足负荷 |
+
+四项指标：缺额率为 `shortfall_mw / demand_mw`；负载率为线路 `loading`；SOC 为储能荷电；备用率取 `dispatch_metrics` 的 `reserve_ratio`，当前实现即储能 SOC。判断阈值与上表一致，前端只渲染数值，不做任何二次计算。
+
+### 演示时钟与归属
+
+- 采样间隔 0.5 秒，由 `backend/digital_twin.py` 的 `SAMPLE_INTERVAL_SECONDS` 定义，`backend/demo.py` 的 `TICK_SECONDS` 与之一致；能源侧在 `backend/energy/runtime.py` 独立定义 `TICK_SECONDS = 0.5`。
+- `backend/main.py` 的 `lifespan` 里同时启动 `update_demo` 与 `energy_loop` 两个循环，各自按 0.5 秒推进，不保证严格先后；能源侧每拍读取装置当前毛电功率，最坏情况落后装置一拍。
+- `/energy` 的缺口曲线由页面自己维护 180 个采样槽（`HISTORY_SECONDS * 2` = 90 秒），新数据从右侧生长，后端不保存该曲线。
+- 并网折算使用 `backend/energy/sites.py` 中 `STATIONS` 的分站效率 `net_fraction`（0.85–0.96），不复用 `backend/demo.py` 的 `STATION_NET_FRACTION = 0.9`；后者只服务首页演示的需求预设（`PRESET_DEMAND_FRACTION = 0.95`）。若后续要回到单一常量，只需改 `sites.py` 的取值，不影响 `demo.py`。
+
+### 已知限制
+
+- 没有转子模型，不做频率与惯量；全仓没有 `frequency`、`inertia` 字段。
+- 潮流是树形无阻塞近似：按子树注入求和推流，不迭代电压与网损；线路容量只用于标记过载，不反过来改变调度结果。
+- 十座电站全部是合成数据，无真实站址与实测负荷；`grid.GEO` 为归一化示意坐标，`/network` 前端另用经纬度表落到真实边界。
+- 储能演示化：放电受功率、剩余能量与缺口三重限制，放电停歇时每拍快回充 1%，不建模效率与循环寿命。
+- 装置侧动作只出建议：`level ≥ 1` 时 `actions` 记录建议与是否需确认，不调用 `PATCH /inputs`。
+- 没有 `/api/plan` 与 `/api/plan/apply`：方案以 `station.actions` 的形式随快照返回，未实现"生成—批准—应用"三段式。
+
 ## 当前目录
 
 ```text
@@ -111,6 +162,12 @@ backend/plasma.py       共用的聚变功率与热储能计算
 backend/tokamak_pulse.py 托卡马克脉冲、实际工况与发电量积分
 backend/demo.py          全系统演示、功率概览和装置事件
 backend/device_agents.py 装置 Agent 与数字孪生采样映射
+backend/energy/sites.py  电站配置、并网折算与站级快照
+backend/energy/balance.py 供需平衡、储能放电与两级越限判定
+backend/energy/grid.py   树形网架、潮流解算、弃电与缺电
+backend/energy/events.py 扰动类型与对电站的倍率影响
+backend/energy/runtime.py 电站运行态、平衡循环与快照
+backend/energy/routes.py 能源侧接口与页面路由
 web/index.html       首页与功能导航
 web/mission.html     AI Mission 页面
 web/static/mission/ AI Mission 样式、交互和模拟引擎
@@ -118,13 +175,19 @@ web/digital-twin.html   装置目录与详情
 web/static/tokamak/    MAST 平衡数据、托卡马克视图及共用交互
 web/static/stellarator/ W7-X 平衡数据及仿星器视图
 web/static/frc/         Solov’ev 解析平衡数据及场反位形视图
+web/energy.html      能源中枢页面
+web/static/energy/   能源中枢样式、轮询与缺口曲线
+web/network.html     电网拓扑页面
+web/static/network/  电网拓扑投影、贴片布局与视图切换
+web/static/geo/china.js 离线省级边界（阿里云 DataV 数据简化）
+web/static/tech.css  两个能源页共用的深色控制台皮肤
 web/404.html         未开放页面
 web/static/base.css  首页和 404 的基础样式
 ```
 
 ## 后续接入
 
-- **AI Mission**（`/mission`）当前聚焦装置层 Agent。电站和电网层可在各自模块完成后消费数字孪生或装置 Agent 接口。
-- **能源模块**（`/network`、`/energy`）接入电站、储能和城市负荷状态，以及能源调度结果。
-- **任务与治理**（`/governance`）在后端串起网络、电站与子系统 Agent，记录安全校验和人工决定。
+- **AI Mission**（`/mission`）已上线，聚焦装置层 Agent；与电站节点暂不联动，跨页分层图另行讨论。
+- **能源模块**（`/network`、`/energy`）已完成：电站、储能、城市负荷、网架潮流与扰动注入均已接入，可直接用 `/api/network` 与 `/api/inject` 演示。
+- **任务与治理**（`/governance`）仍未接入，归属待定（需项目负责人指派）。该页以后端网络、电站与子系统 Agent 为输入，记录安全校验与人工决定；能源侧可提供 `/api/network` 与 `/api/inject` 作为输入，不再新增计划接口。
 - **装置仿真**（`/digital-twin`）由项目负责人后续在后端接入简化物理模型，向电站状态评估和推演提供装置状态与可用出力限制。
