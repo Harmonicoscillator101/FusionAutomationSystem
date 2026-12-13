@@ -59,6 +59,11 @@
 .map-node.is-focus .beam { stroke: var(--cyan); stroke-width: 1.8; opacity: .85; }
 .map-node.is-focus .halo { stroke: var(--cyan); opacity: 1; stroke-width: 2; }
 .map-line.is-focus { stroke: var(--cyan); stroke-opacity: .8; }
+/* 侧栏清单里把定位站标出来，并做一次滚动定位 */
+.station-list li.is-focus {
+  background: rgba(127, 227, 207, .14); border-color: rgba(127, 227, 207, .55);
+  border-left-color: var(--cyan); box-shadow: inset 0 0 18px -8px var(--cyan);
+}
 
 .pool-box { fill: rgba(217, 233, 229, .86); }
 .pool-label { fill: #f2fbf8; font-family: var(--mono); font-size: 12px; font-weight: 600; paint-order: stroke; stroke: rgba(5, 12, 18, .92); stroke-width: 3.4; }

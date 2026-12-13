@@ -60,6 +60,7 @@ td:first-child .dot.level-2, td:first-child .dot.level-1 { animation: blink 1.4s
 .soc-strip canvas { display: block; width: 100%; height: 5.4rem; }
 #chart-note.is-fresh { color: var(--cyan); white-space: nowrap; }
 .chart-card .panel-head h2 { white-space: nowrap; }
+.head-tools { display: inline-flex; align-items: center; gap: .5rem; margin-left: auto; }
 
 /* 注入表单 */
 .inject-form { display: flex; align-items: end; flex-wrap: wrap; gap: .6rem .7rem; margin-top: .3rem; }

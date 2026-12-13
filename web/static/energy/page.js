@@ -704,6 +704,61 @@ $("export-log").addEventListener("click", () => {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 });
 
+/* —— 曲线存图：把主图 + SOC 带图拼成一张 PNG（含量程与导出时间） —— */
+$("export-chart").addEventListener("click", () => {
+  const main = $("shortfall-chart");
+  const soc = $("soc-chart");
+  if (!main.width || !soc.width) return;
+  /* 存图时不把“量程刚切换”的浮层一起拍进去：先按无提示重绘一次，再恢复 */
+  const savedNotice = axisNotice;
+  axisNotice = null;
+  drawChart();
+  drawSocChart();
+  const k = main.width / Math.max(1, main.clientWidth);   /* 设备像素比，用来等比放大字号与留白 */
+  const pad = 16 * k, titleH = 36 * k, gap = 12 * k, footH = 26 * k;
+  const width = Math.max(main.width, soc.width);
+  const out = document.createElement("canvas");
+  out.width = width + pad * 2;
+  out.height = pad + titleH + main.height + gap + soc.height + footH + pad;
+  const ctx = out.getContext("2d");
+  ctx.fillStyle = "#06121a";
+  ctx.fillRect(0, 0, out.width, out.height);
+
+  ctx.fillStyle = "#e8f6f2";
+  ctx.font = `${15 * k}px "Microsoft YaHei", sans-serif`;
+  ctx.fillText("FAS · 能源中枢 · 缺口 / 储能放电 / 最低 SOC", pad, pad + 20 * k);
+
+  const stamp = new Date().toLocaleString("zh-CN", { hour12: false });
+  ctx.drawImage(main, pad, pad + titleH);
+  ctx.drawImage(soc, pad, pad + titleH + main.height + gap);
+
+  const peak = history.reduce((best, value) => Math.max(best, value), 0);
+  const dischargePeak = dischargeHistory.reduce((best, value) => Math.max(best, value), 0);
+  ctx.fillStyle = "rgba(139,166,162,.85)";
+  ctx.font = `${12 * k}px ui-monospace, Consolas, monospace`;
+  ctx.fillText(
+    `${stamp} · 量程 0–${axisScale.left.toFixed(1)} MW · 缺口峰值 ${peak.toFixed(2)} MW · 放电峰值 ${dischargePeak.toFixed(2)} MW`,
+    pad,
+    out.height - pad - 6 * k,
+  );
+
+  /* 图已画完，先把界面恢复成带提示的状态，再走下载 */
+  axisNotice = savedNotice;
+  drawChart();
+  drawSocChart();
+
+  out.toBlob((blob) => {
+    if (!blob) return;
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = `energy-chart-${stamp.replace(/[/\s:]/g, "-")}.png`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }, "image/png");
+});
+
 const fxButton = $("fx-toggle");
 function applyFx(on) {
   document.body.dataset.fx = on ? "on" : "off";

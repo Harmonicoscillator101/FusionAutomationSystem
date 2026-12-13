@@ -84,7 +84,13 @@
           </section>
 
           <section class="panel chart-card">
-            <div class="panel-head"><h2>最近 90 秒 缺口 / 储能放电</h2><span id="chart-note">每 500 ms 更新</span></div>
+            <div class="panel-head">
+              <h2>最近 90 秒 缺口 / 储能放电</h2>
+              <div class="head-tools">
+                <span id="chart-note">每 500 ms 更新</span>
+                <button id="export-chart" class="ghost-btn small" type="button">存图</button>
+              </div>
+            </div>
             <canvas id="shortfall-chart" aria-label="最近 90 秒总缺口与储能放电曲线"></canvas>
             <div class="soc-strip">
               <span class="strip-cap">全网最低 SOC · 回充过程</span>

@@ -471,12 +471,20 @@ function renderList() {
     const li = list.querySelector(`[data-station="${node.id}"]`);
     if (!li) return;
     const level = Math.max(0, Math.min(2, Number(node.level) || 0));
-    li.className = `level-${level}`;
+    li.className = `level-${level}${FOCUS_ID && node.id === FOCUS_ID ? " is-focus" : ""}`;
     li.querySelector("b").textContent = node.city;
     li.querySelector("i").textContent = DEVICE_STATIONS.has(node.id) ? "含装置" : "仅受电";
     li.querySelector(".nums").innerHTML = `<em>受</em>${Number(node.import_mw).toFixed(2)} <em>送</em>${Number(node.export_mw).toFixed(2)}`;
     li.title = `${node.city}：净出力 ${Number(node.net_mw).toFixed(2)} MW，负荷 ${Number(node.demand_mw).toFixed(2)} MW`;
   });
+  /* 从 /energy 点进来时，把定位站那一行滚进视野，只做一次 */
+  if (FOCUS_ID && !renderList.focused) {
+    const target = list.querySelector(`[data-station="${FOCUS_ID}"]`);
+    if (target) {
+      target.scrollIntoView({ block: "nearest" });
+      renderList.focused = true;
+    }
+  }
 }
 
 function renderTiles() {
