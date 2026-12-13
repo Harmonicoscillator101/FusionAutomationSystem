@@ -106,7 +106,7 @@ Invoke-RestMethod $device
 
 能源侧把装置毛电功率换算为十座电站的并网净出力，再按树形网架解算潮流、弃电与缺电，并给出两级越限判定。[能源中枢](http://127.0.0.1:8000/energy) 展示站级供需、储能状态与 90 秒缺口曲线，[电网拓扑](http://127.0.0.1:8000/network) 展示网架拓扑与潮流，两页共用深色控制台皮肤，并可互相跳转。
 
-### 能源侧接口
+### 接口清单
 
 | 请求 | 参数 | 响应键 | 用途 |
 | --- | --- | --- | --- |
@@ -118,7 +118,7 @@ Invoke-RestMethod $device
 
 扰动类型见 `backend/energy/events.py` 的 `EVENT_KINDS`：`device_trip`、`storage_fault`、`line_limit`、`load_surge`、`fuel_interrupt`；未填 `magnitude` 时取 `DEFAULT_MAGNITUDE`。以上五个接口都注册在 `backend/energy/routes.py` 的 `router` 里，请求体由 `InjectRequest` 的 `Field` 约束（`extra="forbid"`），校验失败返回 HTTP 422。
 
-### 字段与阈值
+### 字段与阈值表
 
 线路对象由 `backend/energy/grid.py` 的 `Line` 与 `settle()` 给出，必需字段为 `a`、`b`（两端节点 id，`pool` 表示上级电网）、`capacity_mw`（容量）、`flow_mw`（带符号潮流）、`magnitude_mw`（潮流绝对值）、`loading`（负载率 = 绝对值 / 容量）；另附 `from`、`to`（功率实际流向）与 `overloaded`（`loading > 1.0`）。
 

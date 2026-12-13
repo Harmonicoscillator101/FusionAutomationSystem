@@ -52,6 +52,8 @@ td:first-child .dot.level-2, td:first-child .dot.level-1 { animation: blink 1.4s
 .inject-form button:disabled { opacity: .35; cursor: default; }
 .feedback { min-height: 1.4rem; margin: .6rem 0 0; color: var(--muted); font-size: .78rem; }
 .feedback.error { color: var(--red); }
+.feedback.hint { color: var(--dim); }
+.feedback.hint::before { content: "· "; }
 
 /* 事件 */
 #event-list { display: grid; gap: .35rem; margin: .3rem 0 0; padding: 0; list-style: none; color: var(--muted); font-size: .78rem; }

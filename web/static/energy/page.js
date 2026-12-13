@@ -30,7 +30,14 @@ function setupStations(stations) {
     option.textContent = `${station.city} · ${station.name}`;
     select.append(option);
   });
+  /* 默认选成都：它的自身负荷（3.5 MW）远大于上级电网兜底能力，跳机后才会真的出缺口 */
+  if (stations.some((station) => station.id === "station-03")) select.value = "station-03";
   updateDevices();
+  const feedback = $("inject-feedback");
+  if (!feedback.textContent) {
+    feedback.className = "feedback hint";
+    feedback.textContent = "提示：装置跳机只切断该站自身出力，缺口先由上级电网（0.60 MW）兜底；想看到告警请选成都（station-03）。";
+  }
 }
 
 function updateDevices() {
@@ -70,7 +77,7 @@ function renderStations(stations) {
     if (!row) {
       row = document.createElement("tr");
       row.dataset.station = station.id;
-      row.innerHTML = `<td data-col="name"></td><td data-col="net"></td><td data-col="demand"></td><td data-col="shortfall"></td><td data-col="soc"></td><td data-col="events"></td>`;
+      row.innerHTML = `<td data-col="name"></td><td data-col="net"></td><td data-col="import"></td><td data-col="demand"></td><td data-col="shortfall"></td><td data-col="soc"></td><td data-col="events"></td>`;
       rows.append(row);
     }
     const level = Math.max(0, Math.min(2, Number(station.level) || 0));
@@ -84,6 +91,9 @@ function renderStations(stations) {
     tag.textContent = STATION_DEVICES[station.id] ? "含装置" : "仅受电";
     name.replaceChildren(dot, document.createTextNode(station.city), tag);
     row.querySelector('[data-col="net"]').textContent = fixed(station.net_mw);
+    const importCell = row.querySelector('[data-col="import"]');
+    importCell.textContent = fixed(station.import_mw);
+    importCell.style.color = Number(fixed(station.import_mw)) > 0.005 ? "var(--muted)" : "";
     row.querySelector('[data-col="demand"]').textContent = fixed(station.demand_mw);
     const shortfall = fixed(station.shortfall_mw);
     const cell = row.querySelector('[data-col="shortfall"]');
@@ -157,7 +167,7 @@ function drawChart() {
   ctx.fillStyle = gradient;
   ctx.fill();
 
-  const alarmed = history.some((value) => value > 0.005);
+  const alarmed = history.length ? history[history.length - 1] > 0.005 : false;
   ctx.beginPath();
   history.forEach((value, index) => {
     const x = xAt(index), y = yAt(value);
