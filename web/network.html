@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Network Topology · 电网拓扑</title>
+  <link rel="stylesheet" href="/static/base.css">
+  <link rel="stylesheet" href="/static/network/page.css">
+</head>
+<body>
+  <header><div class="container"><a class="brand" href="/">Fusion Automation System</a></div></header>
+  <main class="container network-page">
+    <section class="network-heading">
+      <div><p class="eyebrow">NETWORK TOPOLOGY</p><h1>电网拓扑</h1><p>查看十座聚变电站、上级电网与输电通道的实时潮流。</p></div>
+      <div class="heading-actions"><button id="view-toggle" type="button" aria-pressed="false">切换为关系视图</button><span id="net-conn" role="status">正在连接…</span></div>
+    </section>
+    <section class="metric-bar" aria-label="网络指标">
+      <div><span>最高等级</span><strong id="net-level" class="level-0">正常</strong></div>
+      <div><span>总潮流 MW</span><strong id="net-flow">0.00</strong></div>
+      <div><span>最高负载率</span><strong id="net-maxload">0.0%</strong></div>
+      <div><span>弃电 MW</span><strong id="net-curtail">0.00</strong></div>
+    </section>
+    <section class="map-card">
+      <div class="map-wrap"><svg id="grid-map" viewBox="0 0 1000 1000" preserveAspectRatio="xMidYMid meet" role="img" aria-label="聚变能源网络拓扑图">
+        <g id="map-outline"></g><g id="map-lines"></g><g id="map-nodes"></g>
+      </svg><div id="map-tooltip" role="tooltip"></div><div id="map-note">示意底图，非精确地理边界</div></div>
+      <div class="map-legend"><span><i class="legend-line green"></i>低负载</span><span><i class="legend-line amber"></i>中负载</span><span><i class="legend-line red"></i>高负载</span><span><i class="legend-node"></i>仅受电站</span></div>
+    </section>
+    <section class="below-grid"><div><h2>站点清单</h2><ul id="station-list"></ul></div><aside class="network-note"><h2>读图提示</h2><p>线条方向表示当前功率流向，颜色表示线路负载率。点击站点可进入 Energy Nexus 继续演练。</p></aside></section>
+  </main>
+  <script type="module" src="/static/network/page.js"></script>
+</body>
+</html>
