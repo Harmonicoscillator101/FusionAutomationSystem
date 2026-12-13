@@ -30,6 +30,23 @@ class NetworkPageTest(unittest.TestCase):
         for element_id in ("grid-map", "map-lines", "map-nodes", "station-list", "net-curtail", "view-toggle", "map-note"):
             self.assertIn(f'id="{element_id}"', content)
 
+    def test_network_html_uses_shared_dark_theme(self) -> None:
+        content = (ROOT / "web" / "network.html").read_text(encoding="utf-8")
+        self.assertIn("/static/tech.css", content)
+
+    def test_china_outline_asset_is_bundled(self) -> None:
+        geo = ROOT / "web" / "static" / "geo" / "china.js"
+        self.assertTrue(geo.exists())
+        text = geo.read_text(encoding="utf-8")
+        self.assertIn("export const CHINA", text)
+        self.assertGreater(len(text), 30000, "省级边界点太少，可能被误删")
+
+    def test_network_page_imports_china_outline(self) -> None:
+        script = (ROOT / "web" / "static" / "network" / "page.js").read_text(encoding="utf-8")
+        self.assertIn('from "/static/geo/china.js"', script)
+        self.assertIn("treePositions", script)
+        self.assertIn("applyFx", script)
+
 
 if __name__ == "__main__":
     unittest.main()

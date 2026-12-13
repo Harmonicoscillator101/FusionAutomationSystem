@@ -30,6 +30,12 @@ class EnergyPageTest(unittest.TestCase):
         for element_id in ("station-rows", "shortfall-chart", "inject-kind", "inject-submit", "event-list"):
             self.assertIn(f'id="{element_id}"', content)
 
+    def test_energy_html_uses_shared_dark_theme(self) -> None:
+        content = (ROOT / "web" / "energy.html").read_text(encoding="utf-8")
+        self.assertIn("/static/tech.css", content)
+        self.assertIn('data-fx="on"', content)
+        self.assertIn('id="fx-toggle"', content)
+
 
 if __name__ == "__main__":
     unittest.main()
