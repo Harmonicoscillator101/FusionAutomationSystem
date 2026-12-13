@@ -3,8 +3,19 @@ const EVENT_LABELS = { device_trip: "装置跳机", storage_fault: "储能故障
 const LEVEL_LABELS = ["正常", "一级告警", "二级紧急"];
 const HISTORY_SECONDS = 90;
 const history = [];
+const dischargeHistory = [];
 const injected = new Map();
+const KIND_NOTES = {
+  device_trip: "切断该站指定装置的出力，净出力直接归零；幅值滑杆对本事件无效。",
+  storage_fault: "该站储能退出运行，缺口只能靠网架受入兜底；幅值滑杆对本事件无效。",
+  line_limit: "该站净出力按幅值折减（净出力 = 原值 × (1 − 幅值)），幅值越大限制越重。",
+  load_surge: "该站城市负荷按幅值抬升（负荷 = 原值 × (1 + 幅值)），幅值越大越难兜住。",
+  fuel_interrupt: "该站装置出力只保留 20%（固定折减，幅值滑杆无效）。",
+};
+const MAGNITUDE_KINDS = new Set(["line_limit", "load_surge"]);
+const eventLog = [];
 let stationCache = [];
+let networkLevel = 0;
 let chartFrame = 0;
 let canvasSize = { w: 0, h: 0, ratio: 0 };
 
@@ -54,6 +65,10 @@ function updateDevices() {
   });
   const unavailable = kind === "device_trip" && !devices.length;
   select.disabled = kind !== "device_trip" || !devices.length;
+  const magnitude = $("inject-magnitude");
+  magnitude.disabled = !MAGNITUDE_KINDS.has(kind);
+  $("inject-magnitude-value").textContent = magnitude.disabled ? "不适用" : Number(magnitude.value).toFixed(2);
+  $("inject-kind-note").textContent = KIND_NOTES[kind] || "";
   $("inject-submit").disabled = !station || unavailable;
   if (unavailable) $("inject-feedback").textContent = "该站暂无装置，不能注入装置跳机";
   else if ($("inject-feedback").textContent.includes("暂无装置")) $("inject-feedback").textContent = "";
@@ -64,10 +79,15 @@ function renderStatus(totals) {
   const badge = $("max-level");
   badge.textContent = LEVEL_LABELS[level];
   badge.className = `tone-${level}`;
-  $("tile-level").className = `tile level-${level}`;
+  const tile = $("tile-level");
+  tile.className = `tile level-${level}`;
+  $("alarm-edge").dataset.level = String(level);
   $("total-shortfall").textContent = fixed(totals.shortfall_mw);
   $("total-demand").textContent = fixed(totals.demand_mw);
   $("active-count").textContent = String(totals.active_event_count || 0);
+  const delivered = safeNumber(totals.delivered_mw);
+  $("total-delivered").textContent = fixed(delivered);
+  $("tile-delivered").className = delivered > 0.005 ? "tile level-1" : "tile level-0";
 }
 
 function renderStations(stations) {
@@ -77,7 +97,7 @@ function renderStations(stations) {
     if (!row) {
       row = document.createElement("tr");
       row.dataset.station = station.id;
-      row.innerHTML = `<td data-col="name"></td><td data-col="net"></td><td data-col="import"></td><td data-col="demand"></td><td data-col="shortfall"></td><td data-col="soc"></td><td data-col="events"></td>`;
+      row.innerHTML = `<td data-col="name"></td><td data-col="net"></td><td data-col="import"></td><td data-col="demand"></td><td data-col="shortfall"></td><td data-col="storage"></td><td data-col="soc"></td><td data-col="events"></td>`;
       rows.append(row);
     }
     const level = Math.max(0, Math.min(2, Number(station.level) || 0));
@@ -90,7 +110,8 @@ function renderStations(stations) {
     tag.className = "station-tag";
     tag.textContent = STATION_DEVICES[station.id] ? "含装置" : "仅受电";
     name.replaceChildren(dot, document.createTextNode(station.city), tag);
-    row.querySelector('[data-col="net"]').textContent = fixed(station.net_mw);
+    const hasDevice = Boolean(STATION_DEVICES[station.id]);
+    row.querySelector('[data-col="net"]').textContent = hasDevice ? fixed(station.net_mw) : "—";
     const importCell = row.querySelector('[data-col="import"]');
     importCell.textContent = fixed(station.import_mw);
     importCell.style.color = Number(fixed(station.import_mw)) > 0.005 ? "var(--muted)" : "";
@@ -99,7 +120,25 @@ function renderStations(stations) {
     const cell = row.querySelector('[data-col="shortfall"]');
     cell.textContent = shortfall;
     cell.style.color = Number(shortfall) > 0.005 ? "var(--amber)" : "";
-    row.querySelector('[data-col="soc"]').textContent = `${(safeNumber(station.soc) * 100).toFixed(0)}%`;
+    const storageCell = row.querySelector('[data-col="storage"]');
+    const delivered = safeNumber(station.delivered_mw);
+    if (delivered > 0.005) {
+      storageCell.textContent = `↓ ${fixed(delivered)}`;
+      storageCell.style.color = "var(--red)";
+      storageCell.title = "储能正在放电支撑缺口";
+    } else if (safeNumber(station.soc) < 0.999) {
+      storageCell.textContent = "回充";
+      storageCell.style.color = "var(--cyan)";
+      storageCell.title = "放电后按每拍 1% 回充（演示口径）";
+    } else {
+      storageCell.textContent = "—";
+      storageCell.style.color = "";
+      storageCell.title = "储能满电待机";
+    }
+    const soc = safeNumber(station.soc);
+    const socCell = row.querySelector('[data-col="soc"]');
+    socCell.textContent = `${(soc * 100).toFixed(0)}%`;
+    socCell.style.color = soc <= 0.15 ? "var(--red)" : soc < 0.5 ? "var(--amber)" : "";
     row.querySelector('[data-col="events"]').textContent = station.active_events?.map((kind) => EVENT_LABELS[kind] || kind).join("，") || "—";
   });
 }
@@ -120,10 +159,14 @@ function drawChart() {
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   ctx.clearRect(0, 0, width, height);
 
-  const padL = 44, padR = 12, padT = 16, padB = 24;
+  const padL = 44, padR = 46, padT = 56, padB = 24;
   const plotW = width - padL - padR, plotH = height - padT - padB;
   const peak = history.reduce((best, value) => Math.max(best, value), 0);
-  const max = Math.max(0.1, peak * 1.2);
+  const dischargePeak = dischargeHistory.reduce((best, value) => Math.max(best, value), 0);
+  /* 固定量程：正常态也不会把 0 线放大成一条“贴底曲线”，超量程时按档位抬一档 */
+  const pickScale = (value, steps, floor) => steps.find((step) => step >= value) || steps[steps.length - 1];
+  const max = pickScale(peak * 1.15, [3, 4, 6, 9], 3);
+  const dischargeMax = pickScale(dischargePeak * 1.15, [1, 1.5, 2, 3], 1);
 
   ctx.strokeStyle = "rgba(127,227,207,.10)";
   ctx.lineWidth = 1;
@@ -138,23 +181,49 @@ function drawChart() {
     const value = max * (1 - i / 4);
     ctx.fillText(value.toFixed(2), 6, y + 4);
   }
-  ctx.fillText("0 s", padL, height - 8);
+  /* 右轴：储能放电功率，只标顶/底两档，避免和左轴刻度挤在一起 */
   ctx.textAlign = "right";
-  ctx.fillText(`${HISTORY_SECONDS} s`, padL + plotW, height - 8);
-  ctx.fillText("MW", width - 4, 12);
+  ctx.fillStyle = "rgba(240,180,97,.62)";
+  ctx.fillText(dischargeMax.toFixed(2), padL + plotW + padR - 10, padT + 4);
+  ctx.fillText("0.00", padL + plotW + padR - 10, padT + plotH + 4);
+  ctx.textAlign = "left";
+  ctx.fillStyle = "rgba(139,166,162,.7)";
+  ctx.fillText("缺口 MW", 6, padT - 18);
+  ctx.textAlign = "right";
+  ctx.fillStyle = "rgba(240,180,97,.62)";
+  ctx.fillText("放电 MW", padL + plotW + padR - 10, padT - 18);
+  ctx.fillStyle = "rgba(139,166,162,.7)";
+  ctx.fillText("−90 s", padL, height - 8);
+  ctx.textAlign = "right";
+  ctx.fillText("现在", padL + plotW, height - 8);
+  /* 纵向时间刻度：横轴是“多久以前”，所以越靠左越早 */
+  ctx.strokeStyle = "rgba(127,227,207,.07)";
+  ctx.textAlign = "center";
+  for (let s = 30; s < HISTORY_SECONDS; s += 30) {
+    const x = padL + plotW * (1 - s / HISTORY_SECONDS);
+    ctx.beginPath();
+    ctx.moveTo(x, padT);
+    ctx.lineTo(x, padT + plotH);
+    ctx.stroke();
+    ctx.fillStyle = "rgba(139,166,162,.45)";
+    ctx.fillText(`−${s} s`, x, height - 8);
+  }
   ctx.textAlign = "left";
 
   if (!history.length) return;
-  if (peak <= 0.005) {
-    ctx.fillStyle = "rgba(139,166,162,.72)";
-    ctx.textAlign = "center";
-    ctx.fillText("近 90 秒无缺口", padL + plotW / 2, padT + plotH / 2);
-    ctx.textAlign = "left";
-    return;
-  }
+
+  /* 顶部摘要：即使没有告警也给出可读事实，避免一整块空图 */
+  const exceedRuns = history.reduce((count, value, index) => {
+    const prev = index ? history[index - 1] : 0;
+    return count + (value > 0.005 && prev <= 0.005 ? 1 : 0);
+  }, 0);
+  ctx.fillStyle = "rgba(232,246,242,.78)";
+  ctx.fillText(`峰值 ${peak.toFixed(2)} MW · 越限 ${exceedRuns} 次 · 储能放电峰值 ${dischargePeak.toFixed(2)} MW`, padL, 14);
+
   const slots = HISTORY_SECONDS * 2;                       /* 每 500 ms 一个采样点 */
   const xAt = (index) => padL + plotW * (1 - (history.length - 1 - index) / (slots - 1));
   const yAt = (value) => padT + plotH * (1 - value / max);
+  const yAtD = (value) => padT + plotH * (1 - value / dischargeMax);
 
   const gradient = ctx.createLinearGradient(0, padT, 0, padT + plotH);
   gradient.addColorStop(0, "rgba(127,227,207,.30)");
@@ -166,6 +235,23 @@ function drawChart() {
   ctx.closePath();
   ctx.fillStyle = gradient;
   ctx.fill();
+
+  /* 储能放电：虚线 + 右轴刻度，未被顶到 0 时也照实画出来 */
+  if (dischargeHistory.length) {
+    ctx.beginPath();
+    dischargeHistory.forEach((value, index) => {
+      const x = xAt(index), y = yAtD(value);
+      index ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    });
+    ctx.setLineDash([5, 4]);
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = "rgba(240,180,97,.9)";
+    ctx.shadowColor = "rgba(240,180,97,.32)";
+    ctx.shadowBlur = 6;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.shadowBlur = 0;
+  }
 
   const alarmed = history.length ? history[history.length - 1] > 0.005 : false;
   ctx.beginPath();
@@ -186,16 +272,70 @@ function drawChart() {
   ctx.fillStyle = alarmed ? "#f0b461" : "#7fe3cf";
   ctx.fill();
 
-  if (!alarmed) {
+  if (peak <= 0.005 && dischargePeak <= 0.005) {
     ctx.fillStyle = "rgba(139,166,162,.72)";
     ctx.textAlign = "center";
-    ctx.fillText("近 90 秒无缺口", padL + plotW / 2, padT + plotH / 2);
+    ctx.fillText("近 90 秒无缺口，储能待机", padL + plotW / 2, padT + plotH / 2);
     ctx.textAlign = "left";
   }
 }
 
 function scheduleChart() {
   if (!chartFrame) chartFrame = requestAnimationFrame(() => { chartFrame = 0; drawChart(); });
+}
+
+function logEvent(text, tone) {
+  const time = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+  eventLog.unshift({ time, text, tone });
+  while (eventLog.length > 8) eventLog.pop();
+  renderHistory();
+}
+
+function renderHistory() {
+  const list = $("event-history");
+  list.replaceChildren();
+  if (!eventLog.length) {
+    const empty = document.createElement("li");
+    empty.className = "empty-event";
+    empty.textContent = "暂无记录";
+    list.append(empty);
+    return;
+  }
+  eventLog.forEach((entry) => {
+    const li = document.createElement("li");
+    li.className = `hist-${entry.tone}`;
+    const time = document.createElement("time");
+    time.textContent = entry.time;
+    const text = document.createElement("span");
+    text.textContent = entry.text;
+    li.append(time, text);
+    list.append(li);
+  });
+}
+
+function trackLevels(stations) {
+  let maxLevel = 0;
+  let worst = null;
+  stations.forEach((station) => {
+    const level = Math.max(0, Math.min(2, Number(station.level) || 0));
+    if (level > maxLevel) {
+      maxLevel = level;
+      worst = station;
+    } else if (level > 0 && level === maxLevel
+      && (!worst || safeNumber(station.shortfall_mw) > safeNumber(worst.shortfall_mw))) {
+      worst = station;
+    }
+  });
+  if (maxLevel === networkLevel) return;
+  const rising = maxLevel > networkLevel;
+  networkLevel = maxLevel;
+  if (!maxLevel) {
+    logEvent("全网恢复正常", "ok");
+  } else if (rising) {
+    logEvent(`${worst.city} → ${LEVEL_LABELS[maxLevel]}（缺口 ${fixed(worst.shortfall_mw)} MW）`, maxLevel === 2 ? "alarm" : "warn");
+  } else {
+    logEvent(`等级回落至 ${LEVEL_LABELS[maxLevel]}（最重 ${worst.city} 缺口 ${fixed(worst.shortfall_mw)} MW）`, "warn");
+  }
 }
 
 function renderEvents(stations) {
@@ -230,11 +370,16 @@ async function refresh() {
   try {
     const payload = await request("/api/network");
     const balance = payload.balance;
+    const deliveredTotal = balance.stations.reduce((sum, item) => sum + safeNumber(item.delivered_mw), 0);
+    balance.totals.delivered_mw = deliveredTotal;
     setupStations(balance.stations);
     renderStatus(balance.totals);
     renderStations(balance.stations);
+    trackLevels(balance.stations);
     history.push(safeNumber(balance.totals.shortfall_mw));
+    dischargeHistory.push(safeNumber(deliveredTotal));
     while (history.length > HISTORY_SECONDS * 2) history.shift();
+    while (dischargeHistory.length > HISTORY_SECONDS * 2) dischargeHistory.shift();
     scheduleChart();
     renderEvents(balance.stations);
     $("conn-status").textContent = "已连接 · 500 ms";
@@ -251,17 +396,23 @@ async function refresh() {
 /* —— 交互 —— */
 $("inject-kind").addEventListener("change", updateDevices);
 $("inject-station").addEventListener("change", updateDevices);
+$("inject-magnitude").addEventListener("input", () => {
+  $("inject-magnitude-value").textContent = Number($("inject-magnitude").value).toFixed(2);
+});
 $("inject-submit").addEventListener("click", async () => {
   const station = $("inject-station").value;
   const kind = $("inject-kind").value;
   const duration = Number($("inject-duration").value) || 20;
-  const body = { kind, station, device: kind === "device_trip" ? $("inject-device").value : null, duration_seconds: duration };
+  const magnitude = MAGNITUDE_KINDS.has(kind) ? Number($("inject-magnitude").value) : null;
+  const body = { kind, station, device: kind === "device_trip" ? $("inject-device").value : null, duration_seconds: duration, magnitude };
   try {
     await request("/api/inject", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const city = stationCache.find((item) => item.id === station)?.city || station;
     injected.set(`${kind}:${station}`, { started: Date.now(), duration });
+    const suffix = magnitude === null ? "" : ` · 幅值 ${magnitude.toFixed(2)}`;
     $("inject-feedback").className = "feedback";
     $("inject-feedback").textContent = `已注入：${EVENT_LABELS[kind]} · ${city}（${duration} 秒后恢复）`;
+    logEvent(`注入 ${EVENT_LABELS[kind]} · ${city}（${duration} 秒${suffix}）`, "event");
     await refresh();
   } catch (error) {
     $("inject-feedback").className = "feedback error";
@@ -279,9 +430,34 @@ function applyFx(on) {
 fxButton.addEventListener("click", () => applyFx(document.body.dataset.fx !== "on"));
 try { if (localStorage.getItem("energy:fx") === "off") applyFx(false); } catch (_) {}
 
-function tickClock() {
-  $("rail-clock").textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+/* 时钟：默认跟随本机真实时间，点按钮切到“演示时钟”（从打开页面起累计的仿真时间） */
+const pageStartedAt = Date.now();
+let demoClock = false;
+
+function clockText(date) {
+  return date.toLocaleTimeString("zh-CN", { hour12: false });
 }
+
+function tickClock() {
+  const el = $("rail-clock");
+  if (!demoClock) {
+    el.textContent = clockText(new Date());
+    return;
+  }
+  const elapsed = Math.max(0, Math.floor((Date.now() - pageStartedAt) / 1000));
+  const hh = String(Math.floor(elapsed / 3600)).padStart(2, "0");
+  const mm = String(Math.floor((elapsed % 3600) / 60)).padStart(2, "0");
+  const ss = String(elapsed % 60).padStart(2, "0");
+  el.textContent = `演示 ${hh}:${mm}:${ss}`;
+}
+
+const clockButton = $("clock-toggle");
+clockButton.addEventListener("click", () => {
+  demoClock = !demoClock;
+  clockButton.setAttribute("aria-pressed", String(demoClock));
+  clockButton.textContent = demoClock ? "实时" : "演示";
+  tickClock();
+});
 tickClock();
 setInterval(tickClock, 1000);
 

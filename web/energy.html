@@ -10,6 +10,7 @@
 </head>
 <body data-fx="on">
   <div class="fx-layer" aria-hidden="true"><div class="fx-grid"></div><div class="fx-glow"></div></div>
+  <div id="alarm-edge" class="alarm-edge" aria-hidden="true"></div>
   <div class="deck">
     <aside class="rail">
       <div class="rail-brand"><b>FAS</b><span class="dot">·</span></div>
@@ -27,7 +28,7 @@
         <dl>
           <dt>刷新</dt><dd>500 ms</dd>
           <dt>站点</dt><dd>10</dd>
-          <dt>时钟</dt><dd id="rail-clock">--:--:--</dd>
+          <dt>时钟</dt><dd><span id="rail-clock">--:--:--</span><button id="clock-toggle" class="clock-btn" type="button" aria-pressed="false">演示</button></dd>
           <dt>链路</dt><dd id="rail-link">连接中</dd>
         </dl>
       </div>
@@ -57,6 +58,7 @@
           <div class="tile"><span>总缺口 MW</span><strong id="total-shortfall">0.00</strong><small>当前全网缺口</small></div>
           <div class="tile"><span>总负荷 MW</span><strong id="total-demand">0.00</strong><small>城市负荷合计</small></div>
           <div class="tile"><span>活跃事件</span><strong id="active-count">0</strong><small>倒计时结束后自动恢复</small></div>
+          <div class="tile" id="tile-delivered"><span>储能放电 MW</span><strong id="total-delivered">0.00</strong><small>缺口时储能顶上的功率</small></div>
         </section>
 
         <div class="main-grid">
@@ -64,15 +66,15 @@
             <div class="panel-head"><h2>站级供需</h2><span id="table-note">10 个电站 · MW</span></div>
             <div class="table-scroll">
               <table>
-                <thead><tr><th>电站</th><th>净出力</th><th>受入</th><th>城市负荷</th><th>缺口</th><th>SOC</th><th>事件</th></tr></thead>
+                <thead><tr><th>电站</th><th>净出力</th><th>受入</th><th>城市负荷</th><th>缺口</th><th>储能</th><th>SOC</th><th>事件</th></tr></thead>
                 <tbody id="station-rows"></tbody>
               </table>
             </div>
           </section>
 
           <section class="panel chart-card">
-            <div class="panel-head"><h2>最近 90 秒缺口</h2><span id="chart-note">每 500 ms 更新</span></div>
-            <canvas id="shortfall-chart" aria-label="最近 90 秒总缺口曲线"></canvas>
+            <div class="panel-head"><h2>最近 90 秒 缺口 / 储能放电</h2><span id="chart-note">每 500 ms 更新</span></div>
+            <canvas id="shortfall-chart" aria-label="最近 90 秒总缺口与储能放电曲线"></canvas>
           </section>
 
           <section class="panel inject-card">
@@ -87,15 +89,23 @@
               </select></label>
               <label>电站<select id="inject-station"></select></label>
               <label>装置<select id="inject-device" disabled></select></label>
+              <label>幅值<input id="inject-magnitude" type="range" min="0.05" max="0.95" step="0.05" value="0.4" disabled><output id="inject-magnitude-value">0.40</output></label>
               <label>时长（秒）<input id="inject-duration" type="number" min="5" max="120" value="20"></label>
               <button id="inject-submit" type="button" disabled>注入</button>
             </div>
+            <p id="inject-kind-note" class="kind-note"></p>
             <p id="inject-feedback" role="status" class="feedback"></p>
+            <div class="response-note">
+              <p><span>一级</span>缺口率 ≥ 5% 且持续 3 秒，或储能见底但尚有缺口 → 仅上报人工主管。</p>
+              <p><span>二级</span>缺口率 ≥ 15% 或 SOC ≤ 15% 持续 1 秒 → 切负荷 30%、储能最大放电、升级通知，事后补报。</p>
+            </div>
           </section>
 
           <section class="panel events-card">
             <div class="panel-head"><h2>活跃事件</h2><span>随事件自动恢复</span></div>
             <ul id="event-list"><li class="empty-event">暂无活跃事件</li></ul>
+            <div class="panel-head history-head"><h2>最近事件</h2><span>本地记录 · 最近 8 条</span></div>
+            <ul id="event-history"><li class="empty-event">暂无记录</li></ul>
           </section>
         </div>
         <p class="foot-note">数据为演示仿真：储能按“合同负荷 × 2 小时”折算容量，功率按负荷 30% 折算。</p>

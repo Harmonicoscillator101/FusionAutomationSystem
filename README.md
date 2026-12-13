@@ -141,7 +141,7 @@ Invoke-RestMethod $device
 
 - 采样间隔 0.5 秒，由 `backend/digital_twin.py` 的 `SAMPLE_INTERVAL_SECONDS` 定义，`backend/demo.py` 的 `TICK_SECONDS` 与之一致；能源侧在 `backend/energy/runtime.py` 独立定义 `TICK_SECONDS = 0.5`。
 - `backend/main.py` 的 `lifespan` 里同时启动 `update_demo` 与 `energy_loop` 两个循环，各自按 0.5 秒推进，不保证严格先后；能源侧每拍读取装置当前毛电功率，最坏情况落后装置一拍。
-- `/energy` 的缺口曲线由页面自己维护 180 个采样槽（`HISTORY_SECONDS * 2` = 90 秒），新数据从右侧生长，后端不保存该曲线。
+- `/energy` 的曲线由页面自己维护 180 个采样槽（`HISTORY_SECONDS * 2` = 90 秒），左侧为 90 秒前、右侧为当前；同一块画布画两条序列：总缺口（左轴，实线）与全网储能放电（右轴，虚线），顶部摘要给出 90 秒内的峰值与越限次数，后端不保存该曲线。
 - 并网折算使用 `backend/energy/sites.py` 中 `STATIONS` 的分站效率 `net_fraction`（0.85–0.96），不复用 `backend/demo.py` 的 `STATION_NET_FRACTION = 0.9`；后者只服务首页演示的需求预设（`PRESET_DEMAND_FRACTION = 0.95`）。若后续要回到单一常量，只需改 `sites.py` 的取值，不影响 `demo.py`。
 
 ### 已知限制
