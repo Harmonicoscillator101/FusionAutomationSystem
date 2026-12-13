@@ -116,7 +116,7 @@ Invoke-RestMethod $device
 | `POST /api/inject` | `kind`、`station`、`device`、`duration_seconds`（5–120，默认 20）、`magnitude`（0.05–0.95，可选） | `id`、`kind`、`station`、`device`、`duration_seconds`、`magnitude`、`expires_at_seconds` | 注入一次扰动，参数校验失败返回 HTTP 422 |
 | `GET /api/inject` | 无 | `events[]`，每项含 `id`、`kind`、`station_id`、`device_id`、`remaining_seconds`、`magnitude` | 读取当前未过期的扰动 |
 
-扰动类型见 `backend/energy/events.py` 的 `EVENT_KINDS`：`device_trip`、`storage_fault`、`line_limit`、`load_surge`、`fuel_interrupt`；未填 `magnitude` 时取 `DEFAULT_MAGNITUDE`。
+扰动类型见 `backend/energy/events.py` 的 `EVENT_KINDS`：`device_trip`、`storage_fault`、`line_limit`、`load_surge`、`fuel_interrupt`；未填 `magnitude` 时取 `DEFAULT_MAGNITUDE`。以上五个接口都注册在 `backend/energy/routes.py` 的 `router` 里，请求体由 `InjectRequest` 的 `Field` 约束（`extra="forbid"`），校验失败返回 HTTP 422。
 
 ### 字段与阈值
 
@@ -135,7 +135,7 @@ Invoke-RestMethod $device
 | `LEVEL2_DWELL_SECONDS` | 1.0 | 二级越限需持续 1 秒 |
 | `POOL_SUPPORT_MW`（`grid.py`） | 0.60 | 上级电网可支撑的净功率，超出部分计弃电或未满足负荷 |
 
-四项指标：缺额率为 `shortfall_mw / demand_mw`；负载率为线路 `loading`；SOC 为储能荷电；备用率取 `dispatch_metrics` 的 `reserve_ratio`，当前实现即储能 SOC。判断阈值与上表一致，前端只渲染数值，不做任何二次计算。
+四项指标：缺额率为 `shortfall_mw / demand_mw`；负载率为线路 `loading`；SOC 为储能荷电；备用率取 `dispatch_metrics` 的 `reserve_ratio`，当前实现即储能 SOC。判定阈值以上表为准；前端只渲染接口返回值，页面上 0.4 / 0.8 的色调分级仅用于线条与指标块配色，不参与任何判定。
 
 ### 演示时钟与归属
 
