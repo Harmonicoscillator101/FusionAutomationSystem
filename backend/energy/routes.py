@@ -6,8 +6,14 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..digital_twin import DEVICES, current_state, device_metadata, state_lock, utc_timestamp
-from ..plasma import calculate_outputs, equilibrium_volumes
+from ..digital_twin import (
+    DEVICES,
+    current_state,
+    device_metadata,
+    snapshot,
+    state_lock,
+    utc_timestamp,
+)
 from .sites import STATIONS, network_snapshot, select_stations, station_label
 from .runtime import snapshot as balance_snapshot
 from . import runtime
@@ -29,24 +35,43 @@ class InjectRequest(BaseModel):
 
 
 def current_device_gross_mw() -> dict[str, float]:
-    """读取当前各装置的毛电功率，供网络快照使用。"""
+    """读取当前各装置的毛电功率，供网络快照使用。
+
+    必须走 ``digital_twin.snapshot`` 的阶段感知口径：托卡马克的脉冲阶段、
+    保护锁死与全系统演示故障只存在于这条路径上。此前按 ``inputs`` 重算，
+    会出现"Mission 已保护停机、能源侧仍按额定出力发电"的跨页矛盾。
+    """
 
     with state_lock:
         result = {}
+        now = monotonic()
         for device_id in DEVICES:
             device = device_metadata(device_id)
             state = current_state(device)
-            result[device_id] = calculate_outputs(
-                state.inputs, equilibrium_volumes(device["model"])
-            )["gross_electric_mwe"]
+            result[device_id] = snapshot(device, state, now)["outputs"]["gross_electric_mwe"]
         return result
 
 
-def build_network_payload(count: int, device_gross_mw: dict[str, float]) -> dict:
-    """构建稳定、可直接返回给前端的电站网络数据。"""
+def build_network_payload(count: int, device_gross_mw: dict[str, float], balance: dict | None = None) -> dict:
+    """构建稳定、可直接返回给前端的电站网络数据。
+
+    ``balance`` 若给出，站点行的净出力与缺口一律取运行态缓存值。否则
+    ``network`` 会按输入工况重算，和同一响应里的 ``balance`` 打架。
+    """
 
     selected_stations = select_stations(count)
     network = network_snapshot(device_gross_mw, selected_stations)
+    if balance:
+        rows = {row["id"]: row for row in balance.get("stations", [])}
+        totals = {"gross_mw": 0.0, "net_mw": 0.0}
+        for row in network["stations"]:
+            live = rows.get(row["id"])
+            if live is None:
+                continue
+            row["net_mw"] = live["net_mw"]
+            row["shortfall_mw"] = live["shortfall_mw"]
+            totals["net_mw"] += live["net_mw"]
+        network["totals"]["net_mw"] = round(totals["net_mw"], 3)
     devices = [
         {"id": device_id, "gross_mw": round(device_gross_mw[device_id], 3)}
         for device_id in DEVICES
@@ -65,8 +90,9 @@ def build_network_payload(count: int, device_gross_mw: dict[str, float]) -> dict
 def network(stations: int = Query(5, ge=5, le=10)) -> dict:
     """返回指定数量电站的当前网络快照。"""
 
-    payload = build_network_payload(stations, current_device_gross_mw())
-    payload["balance"] = balance_snapshot()
+    balance = balance_snapshot()
+    payload = build_network_payload(stations, current_device_gross_mw(), balance)
+    payload["balance"] = balance
     return payload
 
 
@@ -124,7 +150,8 @@ def station_configs() -> list[dict]:
             "city": station.city,
             "label": station_label(station),
             "net_fraction": station.net_fraction,
-            "reserve_mw": station.reserve_mw,
+            "storage_power_mw": station.storage_power_mw,
+            "storage_energy_mwh": station.storage_energy_mwh,
             "devices": list(station.devices),
         }
         for station in STATIONS
@@ -152,7 +179,10 @@ def inject_event(request: InjectRequest) -> dict:
         request.duration_seconds,
         magnitude,
     )
-    runtime.inject(event)
+    try:
+        outcome = runtime.upsert(event)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     return {
         "id": event.id,
         "kind": event.kind,
@@ -161,6 +191,7 @@ def inject_event(request: InjectRequest) -> dict:
         "duration_seconds": event.duration_seconds,
         "magnitude": event.magnitude,
         "expires_at_seconds": started + event.duration_seconds,
+        "outcome": outcome,
     }
 
 

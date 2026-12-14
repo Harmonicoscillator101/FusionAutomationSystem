@@ -14,8 +14,10 @@ const KIND_NOTES = {
   fuel_interrupt: "该站装置出力只保留 20%（固定折减，幅值滑杆无效）。",
 };
 const MAGNITUDE_KINDS = new Set(["line_limit", "load_surge"]);
-const LEFT_STEPS = [0.4, 0.8, 1.2, 1.6, 2.4, 3.2, 4];
-const RIGHT_STEPS = [0.2, 0.4, 0.8, 1.2, 1.6, 2.4, 3.2, 4];
+const LEFT_STEPS = [0.4, 0.8, 1.2, 1.6, 2.4, 3.2, 4, 8];
+const RIGHT_STEPS = [0.2, 0.4, 0.8, 1.2, 1.6, 2.4, 3.2, 4, 8];
+const PRESET_MAX_MW = 4.0;
+const ACTION_LABELS = { shed_load: "切负荷 30%", storage_max_discharge: "储能满放", notify_supervisor: "升级通知", alert: "上报主管" };
 let axisScale = { left: 0.4, right: 0.2 };
 let axisNotice = null;
 let socCanvasSize = { w: 0, h: 0, ratio: 0 };
@@ -107,7 +109,7 @@ function renderStations(stations) {
     if (!row) {
       row = document.createElement("tr");
       row.dataset.station = station.id;
-      row.innerHTML = `<td data-col="name"></td><td data-col="net"></td><td data-col="import"></td><td data-col="demand"></td><td data-col="shortfall"></td><td data-col="storage"></td><td data-col="soc"></td><td data-col="events"></td>`;
+      row.innerHTML = `<td data-col="name"></td><td data-col="net"></td><td data-col="import"></td><td data-col="demand"></td><td data-col="shortfall"></td><td data-col="storage"></td><td data-col="soc"></td><td data-col="events"></td><td data-col="advice"></td>`;
       row.classList.add("clickable");
       row.title = "点击跳到电网拓扑并定位该站";
       row.addEventListener("click", () => {
@@ -137,14 +139,23 @@ function renderStations(stations) {
     cell.style.color = Number(shortfall) > 0.005 ? "var(--amber)" : "";
     const storageCell = row.querySelector('[data-col="storage"]');
     const delivered = safeNumber(station.delivered_mw);
-    if (delivered > 0.005) {
+    const faulted = Array.isArray(station.active_events) && station.active_events.includes("storage_fault");
+    if (faulted) {
+      storageCell.textContent = "退出运行";
+      storageCell.style.color = "var(--muted)";
+      storageCell.title = "储能故障：该站储能在事件期间不参与调峰";
+    } else if (delivered > 0.005) {
       storageCell.textContent = `↓ ${fixed(delivered)}`;
       storageCell.style.color = "var(--red)";
-      storageCell.title = "储能正在放电支撑缺口";
+      storageCell.title = station.exhausted ? "储能已耗尽，正在用最后一点能量" : "储能正在放电支撑缺口";
+    } else if (station.exhausted) {
+      storageCell.textContent = "已耗尽";
+      storageCell.style.color = "var(--red)";
+      storageCell.title = "储能触底，等缺口消失后按额定功率的一半回充";
     } else if (safeNumber(station.soc) < 0.999) {
       storageCell.textContent = "回充";
       storageCell.style.color = "var(--cyan)";
-      storageCell.title = "放电后按每拍 1% 回充（演示口径）";
+      storageCell.title = "按额定功率的一半、0.93 效率回充（演示口径）";
     } else {
       storageCell.textContent = "—";
       storageCell.style.color = "";
@@ -155,6 +166,18 @@ function renderStations(stations) {
     socCell.textContent = `${(soc * 100).toFixed(0)}%`;
     socCell.style.color = soc <= 0.15 ? "var(--red)" : soc < 0.5 ? "var(--amber)" : "";
     row.querySelector('[data-col="events"]').textContent = station.active_events?.map((kind) => EVENT_LABELS[kind] || kind).join("，") || "—";
+    const adviceCell = row.querySelector('[data-col="advice"]');
+    const actions = Array.isArray(station.actions) ? station.actions : [];
+    if (actions.length) {
+      const first = ACTION_LABELS[actions[0].action] || actions[0].action;
+      adviceCell.textContent = actions.length > 1 ? `${first} +${actions.length - 1}` : first;
+      adviceCell.style.color = "var(--amber)";
+      adviceCell.title = actions.map((item) => item.note).join("\n");
+    } else {
+      adviceCell.textContent = "—";
+      adviceCell.style.color = "";
+      adviceCell.title = "";
+    }
     row.classList.toggle("is-alarm", level > 0);
   });
 
@@ -351,16 +374,18 @@ function drawChart() {
 function updateChartNote() {
   const note = $("chart-note");
   const now = Date.now();
+  const over = axisScale.left > PRESET_MAX_MW + 0.001;
+  const cap = over ? " · 已超出预设上限，临时扩展至 8 MW" : "";
   if (axisNotice && now < axisNotice.until) {
-    note.textContent = `已自动切换量程 · 0–${axisScale.left.toFixed(1)} MW`;
+    note.textContent = `已自动切换量程 · 0–${axisScale.left.toFixed(1)} MW${cap}`;
     note.classList.add("is-fresh");
   } else {
-    note.textContent = `每 500 ms 更新 · 量程 0–${axisScale.left.toFixed(1)} MW`;
+    note.textContent = `每 500 ms 更新 · 量程 0–${axisScale.left.toFixed(1)} MW${cap}`;
     note.classList.remove("is-fresh");
   }
 }
 
-/* —— SOC 带图：把放电与每拍 1% 的回充画出来 —— */
+/* —— SOC 带图：放电按能量扣减，回充按额定功率的一半 —— */
 function drawSocChart() {
   const canvas = $("soc-chart");
   if (!canvas) return;

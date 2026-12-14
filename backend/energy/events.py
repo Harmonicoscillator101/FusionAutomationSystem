@@ -60,19 +60,28 @@ def generation_factor(events: list[InjectedEvent], now: float, station_id: str) 
 
 
 def load_factor(events: list[InjectedEvent], now: float, station_id: str) -> float:
-    factor = 1.0
+    """负荷倍率取同类事件中的最大值，不做累乘。
+
+    旧实现对每个事件累乘 ``1 + magnitude``：两次 0.5 会得到 2.25 倍而不是
+    2.0 倍，连点五次可到 28 倍，界面上无法解释。改为取最强的一次，配合
+    :func:`runtime.upsert` 的同站同类替换，注入行为可预期。
+    """
+
+    strongest = 0.0
     for event in events:
         if event.station_id == station_id and event.kind == "load_surge" and not event.expired(now):
-            factor *= 1.0 + event.magnitude
-    return round(factor, 3)
+            strongest = max(strongest, event.magnitude)
+    return round(1.0 + strongest, 3)
 
 
 def net_factor(events: list[InjectedEvent], now: float, station_id: str) -> float:
-    factor = 1.0
+    """出力受限倍率同样取最强的一次，不累乘。"""
+
+    strongest = 0.0
     for event in events:
         if event.station_id == station_id and event.kind == "line_limit" and not event.expired(now):
-            factor *= 1.0 - event.magnitude
-    return round(factor, 3)
+            strongest = max(strongest, event.magnitude)
+    return round(1.0 - strongest, 3)
 
 
 def storage_available(events: list[InjectedEvent], now: float, station_id: str) -> bool:

@@ -56,6 +56,14 @@ class EventsTest(unittest.TestCase):
         self.assertEqual(load_factor([event("load_surge", magnitude=0.4)], 1.0, "station-01"), 1.4)
         self.assertEqual(net_factor([event("line_limit", magnitude=0.5)], 1.0, "station-01"), 0.5)
 
+    def test_repeated_magnitudes_do_not_multiply(self) -> None:
+        """两次 0.5 必须还是 1.5 倍，不能累乘成 2.25 倍。"""
+
+        events = [event("load_surge", magnitude=0.5), event("load_surge", magnitude=0.5)]
+        self.assertEqual(load_factor(events, 1.0, "station-01"), 1.5)
+        limits = [event("line_limit", magnitude=0.5), event("line_limit", magnitude=0.3)]
+        self.assertEqual(net_factor(limits, 1.0, "station-01"), 0.5)
+
     def test_storage_available_false_on_fault(self) -> None:
         fault = event("storage_fault", duration=5.0)
         self.assertFalse(storage_available([fault], 1.0, "station-01"))

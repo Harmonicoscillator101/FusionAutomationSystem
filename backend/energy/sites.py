@@ -12,28 +12,35 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Station:
-    """聚变电站及其并网参数。"""
+    """聚变电站及其并网参数。
+
+    ``storage_power_mw`` 为储能额定放电功率（MW），``storage_energy_mwh`` 为
+    可用容量（MWh）。两者都显式给出，不再由城市负荷临时推算，也不再保留
+    “配置里有、计算里没有”的备用容量字段；当前取“负荷的 30% × 30 分钟”的
+    演示级铭牌，换真实 2 小时系统只需改这两个数。
+    """
 
     id: str
     name: str
     city: str
     devices: tuple[str, ...]
     net_fraction: float
-    reserve_mw: float
     city_load_mw: float = 0.0
+    storage_power_mw: float = 0.05
+    storage_energy_mwh: float = 0.025
 
 
 STATIONS: tuple[Station, ...] = (
-    Station("station-01", "宁波聚变电站", "宁波", ("tokamak-01",), 0.94, 80.0, 0.55),
-    Station("station-02", "合肥聚变电站", "合肥", ("tokamak-02",), 0.89, 60.0, 0.03),
-    Station("station-03", "成都聚变电站", "成都", ("stellarator-01",), 0.91, 45.0, 3.60),
-    Station("station-04", "西安聚变电站", "西安", ("frc-01",), 0.87, 50.0, 0.07),
-    Station("station-05", "深圳聚变电站", "深圳", (), 0.96, 100.0, 0.28),
-    Station("station-06", "包头聚变电站", "包头", (), 0.85, 30.0, 0.09),
-    Station("station-07", "上海聚变电站", "上海", (), 0.92, 70.0, 0.26),
-    Station("station-08", "武汉聚变电站", "武汉", (), 0.88, 55.0, 0.16),
-    Station("station-09", "兰州聚变电站", "兰州", (), 0.86, 40.0, 0.06),
-    Station("station-10", "青岛聚变电站", "青岛", (), 0.93, 65.0, 0.10),
+    Station("station-01", "宁波聚变电站", "宁波", ("tokamak-01",), 0.94, 0.55, 0.165, 0.083),
+    Station("station-02", "合肥聚变电站", "合肥", ("tokamak-02",), 0.89, 0.03, 0.050, 0.025),
+    Station("station-03", "成都聚变电站", "成都", ("stellarator-01",), 0.91, 3.60, 1.080, 0.540),
+    Station("station-04", "西安聚变电站", "西安", ("frc-01",), 0.87, 0.07, 0.050, 0.025),
+    Station("station-05", "深圳聚变电站", "深圳", (), 0.96, 0.28, 0.084, 0.042),
+    Station("station-06", "包头聚变电站", "包头", (), 0.85, 0.09, 0.050, 0.025),
+    Station("station-07", "上海聚变电站", "上海", (), 0.92, 0.26, 0.078, 0.039),
+    Station("station-08", "武汉聚变电站", "武汉", (), 0.88, 0.16, 0.050, 0.025),
+    Station("station-09", "兰州聚变电站", "兰州", (), 0.86, 0.06, 0.050, 0.025),
+    Station("station-10", "青岛聚变电站", "青岛", (), 0.93, 0.10, 0.050, 0.025),
 )
 
 

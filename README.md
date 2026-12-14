@@ -112,8 +112,8 @@ Invoke-RestMethod $device
 | --- | --- | --- | --- |
 | `GET /api/network` | `stations`（5–10，默认 5） | `query`、`devices`、`network`、`totals`、`balance`、`updated_at` | 站级汇总快照，`balance` 为运行态全量 |
 | `GET /api/network/lines` | 无 | `tick_seconds`、`pool`、`nodes`、`lines`、`totals` | 网架拓扑、每条线路潮流与各站受送电，供 `/network` 绘图 |
-| `GET /api/network/stations` | 无 | `id`、`name`、`city`、`label`、`net_fraction`、`reserve_mw`、`devices` | 十座电站的静态配置 |
-| `POST /api/inject` | `kind`、`station`、`device`、`duration_seconds`（5–120，默认 20）、`magnitude`（0.05–0.95，可选） | `id`、`kind`、`station`、`device`、`duration_seconds`、`magnitude`、`expires_at_seconds` | 注入一次扰动，参数校验失败返回 HTTP 422 |
+| `GET /api/network/stations` | 无 | `id`、`name`、`city`、`label`、`net_fraction`、`storage_power_mw`、`storage_energy_mwh`、`devices` | 十座电站的静态配置（储能按铭牌给出功率与容量） |
+| `POST /api/inject` | `kind`、`station`、`device`、`duration_seconds`（5–120，默认 20）、`magnitude`（0.05–0.95，可选） | `id`、`kind`、`station`、`device`、`duration_seconds`、`magnitude`、`expires_at_seconds`、`outcome` | 注入一次扰动；同站同类事件替换旧事件，活跃事件上限 3，超出返回 HTTP 409 |
 | `GET /api/inject` | 无 | `events[]`，每项含 `id`、`kind`、`station_id`、`device_id`、`remaining_seconds`、`magnitude` | 读取当前未过期的扰动 |
 
 扰动类型见 `backend/energy/events.py` 的 `EVENT_KINDS`：`device_trip`、`storage_fault`、`line_limit`、`load_surge`、`fuel_interrupt`；未填 `magnitude` 时取 `DEFAULT_MAGNITUDE`。以上五个接口都注册在 `backend/energy/routes.py` 的 `router` 里，请求体由 `InjectRequest` 的 `Field` 约束（`extra="forbid"`），校验失败返回 HTTP 422。
@@ -122,7 +122,9 @@ Invoke-RestMethod $device
 
 线路对象由 `backend/energy/grid.py` 的 `Line` 与 `settle()` 给出，必需字段为 `a`、`b`（两端节点 id，`pool` 表示上级电网）、`capacity_mw`（容量）、`flow_mw`（带符号潮流）、`magnitude_mw`（潮流绝对值）、`loading`（负载率 = 绝对值 / 容量）；另附 `from`、`to`（功率实际流向）与 `overloaded`（`loading > 1.0`）。
 
-站点对象由 `backend/energy/runtime.py` 的 `snapshot()` 给出：`id`、`name`、`city`、`level`、`soc`、`dwell_seconds`、`net_mw`、`demand_mw`、`shortfall_mw`、`delivered_mw`、`actions`、`recent_events`、`active_events`、`import_mw`、`export_mw`、`unmet_mw`。
+站点对象由 `backend/energy/runtime.py` 的 `snapshot()` 给出：`id`、`name`、`city`、`level`、`soc`、`storage_power_mw`、`storage_energy_mwh`、`exhausted`、`dwell_seconds`、`net_mw`、`demand_mw`、`shortfall_mw`、`delivered_mw`、`actions`、`recent_events`、`active_events`、`import_mw`、`export_mw`、`unmet_mw`。
+
+储能按铭牌建模：`station.storage_power_mw` 为额定放电功率，`station.storage_energy_mwh` 为可用容量，均写在 `sites.py` 的 `Station` 上。当前取值是“城市负荷的 30% 作功率、再按 30 分钟折算容量”的演示级铭牌（成都 1.08 MW / 0.54 MWh），换真实 2 小时系统只改这两个数，不牵动代码。放电按 `delivered × dt/3600 / capacity` 扣能量；缺口消失后按额定功率的一半、0.93 效率回充；SOC 触底锁存 `exhausted`，直到不缺电才解除。
 
 两级越限的常量全部在 `backend/energy/balance.py`，数值以该文件为准：
 
@@ -141,8 +143,8 @@ Invoke-RestMethod $device
 
 - 采样间隔 0.5 秒，由 `backend/digital_twin.py` 的 `SAMPLE_INTERVAL_SECONDS` 定义，`backend/demo.py` 的 `TICK_SECONDS` 与之一致；能源侧在 `backend/energy/runtime.py` 独立定义 `TICK_SECONDS = 0.5`。
 - `backend/main.py` 的 `lifespan` 里同时启动 `update_demo` 与 `energy_loop` 两个循环，各自按 0.5 秒推进，不保证严格先后；能源侧每拍读取装置当前毛电功率，最坏情况落后装置一拍。
-- `/energy` 的曲线由页面自己维护 180 个采样槽（`HISTORY_SECONDS * 2` = 90 秒），左侧为 90 秒前、右侧为当前；同一块画布画两条序列：总缺口（左轴，实线）与全网储能放电（右轴，虚线），顶部摘要给出 90 秒内的峰值与越限次数，后端不保存该曲线。纵轴按功率自动选档（0.4 MW 起，涨档立即切换、回落跌到当前量程 45% 以下才缩档），切换时图内弹提示并同步改写卡片右上角说明；卡片底部另有一条“全网最低 SOC / 回充过程”带图，数据同样来自页面的 180 槽缓存。
-- `/energy` 的站级表可点表头按缺口排序、勾选“只看告警站”；点任一行会跳到 `/network?focus=<station-id>`，拓扑页只把该站与相连线路描成青色高亮，不改任何数据。页面的“导出记录”按钮把当前 90 秒采样（缺口、放电、最低 SOC）与最近 8 条事件日志存成 JSON，纯前端产物，不是后端归档。
+- `/energy` 的曲线由页面自己维护 180 个采样槽（`HISTORY_SECONDS * 2` = 90 秒），左侧为 90 秒前、右侧为当前；同一块画布画两条序列：总缺口（左轴，实线）与全网储能放电（右轴，虚线），顶部摘要给出 90 秒内的峰值与越限次数，后端不保存该曲线。纵轴按功率自动选档（0.4 MW 起，涨档立即切换、回落跌到当前量程 45% 以下才缩档）；预设上限 4 MW，一旦峰值超出就临时扩到 8 MW，并在图内与卡片说明里写“已超出预设上限，临时扩展至 8 MW”。切换时图内弹提示并同步改写卡片右上角说明；卡片底部另有一条“全网最低 SOC / 回充过程”带图，数据同样来自页面的 180 槽缓存。
+- `/energy` 的站级表共九列（电站、净出力、受入、城市负荷、缺口、储能、SOC、事件、建议），可点表头按缺口排序、勾选“只看告警站”；“建议”列渲染后端 `actions`（第一个动作 + 剩余条数，悬停看完整说明），把“切负荷 30% / 储能满放 / 升级通知”从白算变成可见。点任一行会跳到 `/network?focus=<station-id>`，拓扑页只把该站与相连线路描成青色高亮，不改任何数据。页面的“导出记录”按钮把当前 90 秒采样（缺口、放电、最低 SOC）与最近 8 条事件日志存成 JSON，纯前端产物，不是后端归档。
 - 并网折算使用 `backend/energy/sites.py` 中 `STATIONS` 的分站效率 `net_fraction`（0.85–0.96），不复用 `backend/demo.py` 的 `STATION_NET_FRACTION = 0.9`；后者只服务首页演示的需求预设（`PRESET_DEMAND_FRACTION = 0.95`）。若后续要回到单一常量，只需改 `sites.py` 的取值，不影响 `demo.py`。
 
 ### 已知限制
@@ -150,8 +152,10 @@ Invoke-RestMethod $device
 - 没有转子模型，不做频率与惯量；全仓没有 `frequency`、`inertia` 字段。
 - 潮流是树形无阻塞近似：按子树注入求和推流，不迭代电压与网损；线路容量只用于标记过载，不反过来改变调度结果。
 - 十座电站全部是合成数据，无真实站址与实测负荷；`grid.GEO` 为归一化示意坐标，`/network` 前端另用经纬度表落到真实边界。
-- 储能演示化：放电受功率、剩余能量与缺口三重限制，放电停歇时每拍快回充 1%，不建模效率与循环寿命。
-- 装置侧动作只出建议：`level ≥ 1` 时 `actions` 记录建议与是否需确认，不调用 `PATCH /inputs`。
+- 储能是演示级铭牌：功率 = 负荷 30%、容量按 30 分钟折算（真实电网侧储能按 2 小时系统，改 `sites.py` 的两个字段即可）；回充按额定功率的一半、0.93 效率计算，不建模循环寿命、爬坡与温升。
+- 注入控制：同站同类事件直接替换，活跃事件最多 3 个（超出 409）；`load_surge` 与 `line_limit` 的幅值取同类事件最大值，不做累乘，避免连点把负荷叠成 2.25 倍。
+- 能源侧读取装置出力走数字孪生的阶段感知快照，因此装置保护、停机与全系统演示故障会真实反映为净出力归零；未启动演示时托卡马克净出力为 0，属预期行为。
+- 装置侧动作只出建议：`level ≥ 1` 时 `actions` 记录建议与是否需确认，不调用 `PATCH /inputs`；前端只展示建议，不自动执行。
 - 没有 `/api/plan` 与 `/api/plan/apply`：方案以 `station.actions` 的形式随快照返回，未实现"生成—批准—应用"三段式。
 
 ## 当前目录

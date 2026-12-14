@@ -26,6 +26,8 @@ from .sites import STATIONS, station_net_mw
 
 
 TICK_SECONDS = 0.5
+CHARGE_POWER_FRACTION = 0.5      # 回充取额定放电功率的一半
+CHARGE_EFFICIENCY = 0.93         # 回充效率，仅用于演示口径
 
 
 @dataclass
@@ -43,6 +45,8 @@ class StationRuntime:
     actions: list[dict] = field(default_factory=list)
     events: deque = field(default_factory=lambda: deque(maxlen=40))
     last_update: float = 0.0
+    storage_power_mw: float = 0.0
+    exhausted: bool = False
 
 
 _lock = threading.Lock()
@@ -62,8 +66,9 @@ def _ensure_runtimes(now: float) -> None:
             _runtimes[station.id] = StationRuntime(
                 station_id=station.id,
                 soc=0.9,
-                capacity_mwh=station.reserve_mw * 4.0,
+                capacity_mwh=station.storage_energy_mwh,
                 contracted_load_mw=station.city_load_mw,
+                storage_power_mw=station.storage_power_mw,
                 last_update=now,
             )
 
@@ -104,15 +109,12 @@ def step(now: float, device_gross_mw: dict[str, float]) -> None:
         for station in STATIONS:
             rt = _runtimes[station.id]
             available = rt.net_mw + settled["stations"][station.id]["import_mw"]
-            if not storage_available(_events, now, station.id):
-                capacity, power = 0.0, 0.0
-            else:
-                capacity = max(1.0, rt.contracted_load_mw * 2.0)
-                power = max(0.05, rt.contracted_load_mw * 0.3)
+            storage_on = storage_available(_events, now, station.id)
+            capacity = rt.capacity_mwh if storage_on else 0.0
+            power = rt.storage_power_mw if storage_on else 0.0
             metrics = dispatch_metrics(
                 available, rt.demand_mw, rt.soc, capacity, power, TICK_SECONDS
             )
-            rt.capacity_mwh = capacity
             # 越限只在确有缺口或储能触底时累积，恢复供需后必须清零。
             if (metrics["shortfall_mw"] > 0 or metrics["soc"] <= 0.15) and not first_step:
                 rt.dwell_seconds += TICK_SECONDS
@@ -135,9 +137,15 @@ def step(now: float, device_gross_mw: dict[str, float]) -> None:
             rt.soc = metrics["soc"]
             rt.last_update = now
             rt.actions = autonomous_actions(verdict["level"], metrics["gap_mw"], station.city)
-            if metrics["delivered_mw"] == 0 and rt.soc < 1.0:
-                # 演示用快回充，每个 tick 补 1%，不模拟真实充放电效率。
-                rt.soc = min(1.0, rt.soc + 0.01)
+            if capacity > 0:
+                if metrics["exhausted"]:
+                    # 触底后锁存，直到本拍不缺电才解除，避免 0↔1% 的锯齿。
+                    rt.exhausted = True
+                if metrics["gap_mw"] <= 0 and storage_on:
+                    rt.exhausted = False
+                    charge_mw = power * CHARGE_POWER_FRACTION
+                    gain = charge_mw * CHARGE_EFFICIENCY * (TICK_SECONDS / 3600.0) / capacity
+                    rt.soc = min(1.0, rt.soc + gain)
 
 
 def snapshot() -> dict:
@@ -169,7 +177,10 @@ def snapshot() -> dict:
                     "name": station.name,
                     "city": station.city,
                     "level": rt.level,
-                    "soc": round(rt.soc, 3),
+                    "soc": round(rt.soc, 4),
+                    "storage_power_mw": round(rt.storage_power_mw, 3),
+                    "storage_energy_mwh": round(rt.capacity_mwh, 3),
+                    "exhausted": rt.exhausted,
                     "dwell_seconds": round(rt.dwell_seconds, 3),
                     "net_mw": round(rt.net_mw, 3),
                     "demand_mw": round(rt.demand_mw, 3),
@@ -232,6 +243,27 @@ def inject(event: InjectedEvent) -> None:
 
     with _lock:
         _events.append(event)
+
+
+MAX_ACTIVE_EVENTS = 3
+
+
+def upsert(event: InjectedEvent) -> str:
+    """同站同类事件替换、其余保留；活跃事件超过上限时抛 ValueError。
+
+    返回 ``"replaced"``（覆盖了同类事件）或 ``"added"``。这样注入按钮被连点
+    不会把负荷叠成 2.25 倍，也不会出现 5 个扰动同时生效的演示事故。
+    """
+
+    now = monotonic()
+    with _lock:
+        _events[:] = [item for item in _events if not item.expired(now)]
+        kept = [item for item in _events if not (item.station_id == event.station_id and item.kind == event.kind)]
+        replaced = len(kept) != len(_events)
+        if len(kept) >= MAX_ACTIVE_EVENTS:
+            raise ValueError(f"同时最多 {MAX_ACTIVE_EVENTS} 个活跃扰动，请等待现有事件结束")
+        _events[:] = kept + [event]
+        return "replaced" if replaced else "added"
 
 
 def active_events(now: float) -> list[InjectedEvent]:

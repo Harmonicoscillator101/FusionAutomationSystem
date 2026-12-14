@@ -34,11 +34,15 @@ def city_load_mw(base_load_mw: float, elapsed_seconds: float) -> float:
 def dispatch_storage(
     soc: float,
     capacity_mwh: float,
-    reserve_mw: float,
+    power_mw: float,
     need_mw: float,
     dt_seconds: float,
 ) -> dict:
-    """按功率、剩余能量和缺口三重约束计算储能放电。"""
+    """按功率、剩余能量和缺口三重约束计算储能放电。
+
+    ``dt_seconds`` 以秒传入，内部换算成小时后与 MWh 容量相乘；此前直接把
+    秒当小时用，导致满电到空只要几拍，是必须修的单位错误。
+    """
 
     if need_mw <= 0 or capacity_mwh <= 0:
         return {
@@ -49,12 +53,13 @@ def dispatch_storage(
         }
 
     safe_dt = max(dt_seconds, 0.001)
+    dt_hours = safe_dt / 3600.0
     available_energy_mwh = max(0.0, soc) * capacity_mwh
-    energy_power_limit = available_energy_mwh / safe_dt
-    delivered_mw = round(max(0.0, min(reserve_mw, energy_power_limit, need_mw)), 3)
-    energy_used_mwh = round(delivered_mw * safe_dt, 3)
+    energy_power_limit = available_energy_mwh / dt_hours if dt_hours > 0 else 0.0
+    delivered_mw = round(max(0.0, min(power_mw, energy_power_limit, need_mw)), 3)
+    energy_used_mwh = round(delivered_mw * dt_hours, 6)
     new_soc = max(0.0, min(1.0, soc - energy_used_mwh / capacity_mwh))
-    new_soc = _positive_zero(round(new_soc, 3))
+    new_soc = _positive_zero(round(new_soc, 4))
     return {
         "delivered_mw": _positive_zero(delivered_mw),
         "new_soc": new_soc,
@@ -68,13 +73,13 @@ def dispatch_metrics(
     demand_mw: float,
     soc: float,
     capacity_mwh: float,
-    reserve_mw: float,
+    power_mw: float,
     dt_seconds: float,
 ) -> dict:
     """计算电站净功率、负荷、储能放电和放电后的缺口指标。"""
 
     gap = max(0.0, demand_mw - net_mw)
-    dispatch = dispatch_storage(soc, capacity_mwh, reserve_mw, gap, dt_seconds)
+    dispatch = dispatch_storage(soc, capacity_mwh, power_mw, gap, dt_seconds)
     shortfall = max(0.0, round(gap - dispatch["delivered_mw"], 3))
     shortfall = _positive_zero(shortfall)
     reserve_ratio = soc if capacity_mwh > 0 else 0.0

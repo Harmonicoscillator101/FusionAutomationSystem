@@ -29,8 +29,14 @@ class BalanceTest(unittest.TestCase):
         self.assertEqual(result["delivered_mw"], 20.0)
 
     def test_storage_energy_capped(self) -> None:
-        result = dispatch_storage(0.1, 100.0, 1000.0, 1000.0, 1.0)
+        # 1 小时（3600 s）内可用能量 0.1 × 100 = 10 MWh，功率上限 1000 MW 不构成约束
+        result = dispatch_storage(0.1, 100.0, 1000.0, 1000.0, 3600.0)
         self.assertEqual(result["delivered_mw"], 10.0)
+
+    def test_storage_seconds_not_hours(self) -> None:
+        # 0.5 秒只应扣掉极少能量，不能把“秒”当“小时”用
+        result = dispatch_storage(1.0, 0.54, 1.08, 5.0, 0.5)
+        self.assertGreater(result["new_soc"], 0.99)
 
     def test_storage_exhausted(self) -> None:
         result = dispatch_storage(0.1, 0.01, 1000.0, 1000.0, 1.0)

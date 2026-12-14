@@ -1,4 +1,5 @@
 import unittest
+from time import monotonic
 
 from backend.energy import runtime
 from backend.energy.events import InjectedEvent
@@ -74,20 +75,66 @@ class RuntimeTest(unittest.TestCase):
         self.assertLessEqual(len(runtime.snapshot()["stations"][0]["recent_events"]), 5)
 
     def test_soc_decreases_under_shortfall(self) -> None:
-        runtime.step(0.0, REALISTIC_GROSS)
-        runtime.step(0.5, {})
-        before = runtime.snapshot()["stations"][0]["soc"]
-        runtime.step(1.0, {})
-        after = runtime.snapshot()["stations"][0]["soc"]
+        """成都自身负荷 3.6 MW，上级支撑兜不住，必须真放电。"""
+
+        for index in range(4):
+            runtime.step(index * 0.5, REALISTIC_GROSS)
+        before = next(item for item in runtime.snapshot()["stations"] if item["id"] == "station-03")["soc"]
+        for index in range(4, 24):
+            runtime.step(index * 0.5, {})
+        after = next(item for item in runtime.snapshot()["stations"] if item["id"] == "station-03")["soc"]
         self.assertLess(after, before)
 
-    def test_soc_recovers_when_idle(self) -> None:
+    def test_soc_drop_per_tick_is_physical(self) -> None:
+        """满电到空应是半小时量级，单拍 SOC 掉幅不得超过 1 个百分点。"""
+
         runtime.step(0.0, REALISTIC_GROSS)
+        before = next(item for item in runtime.snapshot()["stations"] if item["id"] == "station-03")["soc"]
         runtime.step(0.5, {})
-        runtime.step(1.0, {})
-        before = runtime.snapshot()["stations"][0]["soc"]
-        runtime.step(1.5, REALISTIC_GROSS)
-        after = runtime.snapshot()["stations"][0]["soc"]
+        after = next(item for item in runtime.snapshot()["stations"] if item["id"] == "station-03")["soc"]
+        self.assertGreater(after, 0.0)
+        self.assertLess(before - after, 0.01)
+
+    def test_soc_does_not_sawtooth_at_floor(self) -> None:
+        """储能耗尽后缺口仍在时，不得每拍 0↔1% 抖动。"""
+
+        runtime.step(0.0, REALISTIC_GROSS)
+        runtime.inject(InjectedEvent("trip", "device_trip", "station-03", "stellarator-01", 0.5, 4000.0, 0.8))
+        readings = []
+        for index in range(1, 4000):
+            runtime.step(index * 0.5, {})
+            readings.append(next(item for item in runtime.snapshot()["stations"] if item["id"] == "station-03")["soc"])
+        floor = readings[-200:]
+        self.assertTrue(all(value <= 0.01 for value in floor))
+        self.assertEqual(len(set(floor)), 1, "触底后 SOC 应稳定，不再抖动")
+        station = next(item for item in runtime.snapshot()["stations"] if item["id"] == "station-03")
+        self.assertTrue(station["exhausted"])
+
+    def test_upsert_replaces_same_kind(self) -> None:
+        now = monotonic()
+        first = InjectedEvent("a", "load_surge", "station-03", None, now, 20.0, 0.5)
+        second = InjectedEvent("b", "load_surge", "station-03", None, now, 20.0, 0.5)
+        self.assertEqual(runtime.upsert(first), "added")
+        self.assertEqual(runtime.upsert(second), "replaced")
+        self.assertEqual(len(runtime.active_events(now)), 1)
+
+    def test_upsert_caps_active_events(self) -> None:
+        now = monotonic()
+        runtime.upsert(InjectedEvent("a", "load_surge", "station-01", None, now, 200.0, 0.5))
+        runtime.upsert(InjectedEvent("b", "line_limit", "station-02", None, now, 200.0, 0.5))
+        runtime.upsert(InjectedEvent("c", "storage_fault", "station-03", None, now, 200.0, 0.5))
+        with self.assertRaises(ValueError):
+            runtime.upsert(InjectedEvent("d", "fuel_interrupt", "station-04", None, now, 200.0, 0.5))
+
+    def test_soc_recovers_when_idle(self) -> None:
+        for index in range(4):
+            runtime.step(index * 0.5, REALISTIC_GROSS)
+        for index in range(4, 24):
+            runtime.step(index * 0.5, {})
+        before = next(item for item in runtime.snapshot()["stations"] if item["id"] == "station-03")["soc"]
+        for index in range(24, 224):
+            runtime.step(index * 0.5, REALISTIC_GROSS)
+        after = next(item for item in runtime.snapshot()["stations"] if item["id"] == "station-03")["soc"]
         self.assertGreater(after, before)
         self.assertLessEqual(after, 1.0)
 

@@ -28,6 +28,15 @@ class NetworkApiTest(unittest.TestCase):
         payload = build_network_payload(5, {"不存在的装置": 10.0})
         self.assertNotIn("不存在的装置", {device["id"] for device in payload["devices"]})
 
+    def test_payload_uses_balance_net_mw(self) -> None:
+        """同一响应里的 network 与 balance 不得对同一站给出两个净出力。"""
+
+        balance = {"stations": [{"id": station.id, "net_mw": 0.0, "shortfall_mw": 1.5} for station in STATIONS]}
+        payload = build_network_payload(10, {"tokamak-01": 100.0}, balance)
+        for row in payload["network"]["stations"]:
+            self.assertEqual(row["net_mw"], 0.0)
+            self.assertEqual(row["shortfall_mw"], 1.5)
+
     def test_route_registered(self) -> None:
         routes = {}
         for route in app.routes:
