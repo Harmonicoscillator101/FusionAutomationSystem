@@ -125,9 +125,9 @@ Invoke-RestMethod $device
 
 线路对象由 `backend/energy/grid.py` 的 `Line` 与 `settle()` 给出，必需字段为 `a`、`b`（两端节点 id，`pool` 表示上级电网）、`capacity_mw`（容量）、`x_pu`（相对电抗）、`flow_mw`（带符号潮流）、`magnitude_mw`（潮流绝对值）、`loading`（负载率 = 绝对值 / 容量）；另附 `from`、`to`（功率实际流向）与 `overloaded`（`loading > 1.0`）。
 
-网架共 11 个节点、11 条支路，含一条“西安—武汉”联络线，独立回路数为 1：因此 `settle()` 必须迭代求解，潮流按阻抗分配而不是按子树求和。实现为 Gauss-Seidel 解 `B′θ = P`（`θ_pool = 0` 作平衡节点），收敛阈值 1e-6，最多 400 次；返回 `method`、`iterations`、`converged`、`residual_mw` 与 `loop_count`，`/api/network/lines` 的 `solver` 与 `/api/network` 的 `totals.grid_iterations / grid_residual_mw / grid_loops` 都直接来自这里。
+网架共 11 个节点、11 条支路，含一条“武汉—兰州”联络线，独立回路数为 1：因此 `settle()` 必须迭代求解，潮流按阻抗分配而不是按子树求和。实现为 Gauss-Seidel 解 `B′θ = P`（`θ_pool = 0` 作平衡节点），收敛阈值 1e-6，最多 400 次；返回 `method`、`iterations`、`converged`、`residual_mw` 与 `loop_count`，`/api/network/lines` 的 `solver` 与 `/api/network` 的 `totals.grid_iterations / grid_residual_mw / grid_loops` 都直接来自这里。
 
-容量只标不反馈：`capacity_mw` 用于算负载率与标红，不反过来限流、不触发切负荷（见"已知限制"）。为避免无扰动时西安一带的负荷通道就顶红（西安站点出力随数字孪生阶段波动，出力归零时 08→02→01 这条通道要独自供 01/07/10 的负荷），08-02 与 02-01 的容量按 1.4 MW 给定，参考工况下最高负载率约 90%，只有叠加负荷突增或通道受限才会出现红色超载，语义上更像“真的出事了”。
+容量只标不反馈：`capacity_mw` 用于算负载率与标红，不反过来限流、不触发切负荷（见"已知限制"）。为避免无扰动时宁波一带的负荷通道就顶红（宁波站点出力随数字孪生阶段波动，出力归零时 武汉→合肥→宁波 这条通道要独自供宁波/上海/青岛约 0.87 MW 的负荷），08-02 与 02-01 的容量按 1.4 MW 给定，参考工况下最高负载率约 90%，只有叠加负荷突增或通道受限才会出现红色超载，语义上更像“真的出事了”。
 
 站点对象由 `backend/energy/runtime.py` 的 `snapshot()` 给出：`id`、`name`、`city`、`level`、`soc`、`storage_power_mw`、`storage_energy_mwh`、`exhausted`、`dwell_seconds`、`net_mw`、`demand_mw`、`shortfall_mw`、`delivered_mw`、`actions`、`recent_events`、`active_events`、`import_mw`、`export_mw`、`unmet_mw`。
 

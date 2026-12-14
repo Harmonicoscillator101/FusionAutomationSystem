@@ -95,7 +95,7 @@ class GridTest(unittest.TestCase):
         self.assertLess(result["residual_mw"], 0.001)
 
     def test_loop_line_carries_flow(self) -> None:
-        """单环拓扑下，西安—武汉联络线承担潮流；树状网架里这条线不存在。"""
+        """单环拓扑下，武汉—兰州联络线承担潮流；树状网架里这条线不存在。"""
 
         demand = {station.id: station.city_load_mw for station in STATIONS}
         net = {"station-03": 5.113, "station-04": 0.099}
