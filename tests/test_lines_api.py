@@ -1,6 +1,6 @@
 import unittest
 
-from backend.energy import runtime
+from backend.energy import grid, runtime
 from backend.energy.routes import network_lines
 from backend.main import app
 
@@ -37,9 +37,10 @@ class LinesApiTest(unittest.TestCase):
 
     def test_lines_payload_before_first_tick(self) -> None:
         payload = network_lines()
-        self.assertEqual(set(payload), {"tick_seconds", "pool", "nodes", "lines", "totals"})
+        self.assertEqual(set(payload), {"tick_seconds", "solver", "pool", "nodes", "lines", "totals"})
         self.assertEqual(payload["nodes"], [])
-        self.assertEqual(len(payload["lines"]), 10)
+        self.assertEqual(len(payload["lines"]), len(grid.LINES))
+        self.assertEqual(payload["solver"]["loop_count"], 1)
         self.assertTrue(all(line["flow_mw"] == 0.0 for line in payload["lines"]))
         self.assertEqual(payload["totals"]["flow_mw"], 0.0)
 
@@ -47,9 +48,12 @@ class LinesApiTest(unittest.TestCase):
         self._warm()
         payload = network_lines()
         self.assertEqual(len(payload["nodes"]), 10)
-        self.assertEqual(len(payload["lines"]), 10)
+        self.assertEqual(len(payload["lines"]), len(grid.LINES))
         self.assertIn("injection_mw", payload["pool"])
         self.assertGreater(payload["totals"]["flow_mw"], 0.0)
+        self.assertEqual(payload["solver"]["method"], "dc-gauss-seidel")
+        self.assertTrue(payload["solver"]["converged"])
+        self.assertLess(payload["solver"]["residual_mw"], 0.001)
 
     def test_every_node_has_coordinates(self) -> None:
         self._warm()

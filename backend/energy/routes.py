@@ -18,7 +18,7 @@ from .sites import STATIONS, network_snapshot, select_stations, station_label
 from .runtime import snapshot as balance_snapshot
 from . import runtime
 from .events import DEFAULT_MAGNITUDE, InjectedEvent, summarize, validate
-from . import grid
+from . import grid, plan as plan_builder
 
 
 router = APIRouter(prefix="/api", tags=["energy"])
@@ -112,7 +112,12 @@ def network_lines() -> dict:
             for line in grid.LINES
         ]
         pool = {"id": grid.POOL_ID, "x": grid.GEO[grid.POOL_ID][0], "y": grid.GEO[grid.POOL_ID][1], "support_mw": grid.POOL_SUPPORT_MW, "injection_mw": 0.0}
-        return {"tick_seconds": balance["tick_seconds"], "pool": pool, "nodes": [], "lines": lines, "totals": {"flow_mw": 0.0, "max_loading": 0.0, "overloaded_count": 0, "curtailed_mw": 0.0, "unmet_mw": 0.0}}
+        return {
+            "tick_seconds": balance["tick_seconds"],
+            "solver": {"method": "dc-gauss-seidel", "iterations": 0, "converged": True, "residual_mw": 0.0, "loop_count": grid.loop_count()},
+            "pool": pool, "nodes": [], "lines": lines,
+            "totals": {"flow_mw": 0.0, "max_loading": 0.0, "overloaded_count": 0, "curtailed_mw": 0.0, "unmet_mw": 0.0},
+        }
     line_data = grid.settle(
         grid.injections_from(
             {node["id"]: node["net_mw"] for node in nodes},
@@ -126,6 +131,13 @@ def network_lines() -> dict:
     lines = line_data["lines"]
     return {
         "tick_seconds": balance["tick_seconds"],
+        "solver": {
+            "method": line_data["method"],
+            "iterations": line_data["iterations"],
+            "converged": line_data["converged"],
+            "residual_mw": line_data["residual_mw"],
+            "loop_count": line_data["loop_count"],
+        },
         "pool": {"id": grid.POOL_ID, "x": grid.GEO[grid.POOL_ID][0], "y": grid.GEO[grid.POOL_ID][1], **line_data["pool"]},
         "nodes": result_nodes,
         "lines": lines,
@@ -141,8 +153,9 @@ def network_lines() -> dict:
 
 @router.get("/network/stations")
 def station_configs() -> list[dict]:
-    """返回全部电站的静态配置。"""
+    """返回全部电站的静态配置。储能容量按当前档位折算，与运行态一致。"""
 
+    hours = runtime.storage_profile()["hours"]
     return [
         {
             "id": station.id,
@@ -151,7 +164,7 @@ def station_configs() -> list[dict]:
             "label": station_label(station),
             "net_fraction": station.net_fraction,
             "storage_power_mw": station.storage_power_mw,
-            "storage_energy_mwh": station.storage_energy_mwh,
+            "storage_energy_mwh": round(station.storage_power_mw * hours, 4),
             "devices": list(station.devices),
         }
         for station in STATIONS
@@ -199,3 +212,39 @@ def inject_event(request: InjectRequest) -> dict:
 def injected_events() -> dict:
     now = monotonic()
     return {"events": summarize(runtime.active_events(now), now)}
+
+
+class StorageProfileRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    profile: str
+
+
+@router.get("/network/storage-profile")
+def read_storage_profile() -> dict:
+    """返回储能时长档位（30 分钟演示 / 2 小时工程）。"""
+
+    return runtime.storage_profile()
+
+
+@router.post("/network/storage-profile")
+def update_storage_profile(request: StorageProfileRequest) -> dict:
+    """切换储能时长档位；只改容量，不改 SOC 比例。"""
+
+    try:
+        return runtime.set_storage_profile(request.profile)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.get("/plan")
+def read_plan(stations: int = Query(10, ge=5, le=10)) -> dict:
+    """返回事前 / 事中 / 事后三段式处置方案。"""
+
+    balance = balance_snapshot()
+    now = monotonic()
+    events = summarize(runtime.active_events(now), now)
+    payload = plan_builder.build_plan(balance, events)
+    payload["generated_at"] = utc_timestamp()
+    payload["stations"] = stations
+    return payload

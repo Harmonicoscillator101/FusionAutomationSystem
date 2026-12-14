@@ -21,13 +21,17 @@ from .balance import (
     dispatch_metrics,
 )
 from .events import InjectedEvent, generation_factor, load_factor, net_factor, storage_available
-from . import grid
+from . import frequency, grid
 from .sites import STATIONS, station_net_mw
 
 
 TICK_SECONDS = 0.5
 CHARGE_POWER_FRACTION = 0.5      # 回充取额定放电功率的一半
 CHARGE_EFFICIENCY = 0.93         # 回充效率，仅用于演示口径
+
+# 储能时长档位：演示用 30 分钟能看到放空，真实电网侧储能按 2 小时系统。
+STORAGE_PROFILES: dict[str, float] = {"demo30": 0.5, "real2h": 2.0}
+STORAGE_PROFILE_LABELS: dict[str, str] = {"demo30": "30 分钟（演示）", "real2h": "2 小时（工程）"}
 
 
 @dataclass
@@ -53,6 +57,57 @@ _lock = threading.Lock()
 _runtimes: dict[str, StationRuntime] = {}
 _events: list[InjectedEvent] = []
 _started: float | None = None
+_storage_profile = "demo30"
+_frequency = frequency.FrequencyState()
+_rocof_history: deque = deque(maxlen=400)
+_online_gross: dict[str, float] = {}
+_storage_headroom_mw = 0.0
+
+
+def _profile_payload() -> dict:
+    """构造档位说明；不加锁，调用方负责持锁。"""
+
+    hours = STORAGE_PROFILES[_storage_profile]
+    return {
+        "profile": _storage_profile,
+        "label": STORAGE_PROFILE_LABELS[_storage_profile],
+        "hours": hours,
+        "options": [
+            {"profile": name, "label": STORAGE_PROFILE_LABELS[name], "hours": value}
+            for name, value in STORAGE_PROFILES.items()
+        ],
+    }
+
+
+def storage_profile() -> dict:
+    """返回当前储能时长档位与各站容量口径。"""
+
+    with _lock:
+        return _profile_payload()
+
+
+def set_storage_profile(name: str) -> dict:
+    """切换储能时长档位。
+
+    只改容量，不改 SOC：SOC 本身是比例量，换容量后同一 SOC 对应的能量按比例
+    变化，这样切换时不会凭空造出或吃掉电量。已经锁存的 ``exhausted`` 也一并
+    按新容量重算，避免 2 小时系统还挂着"已耗尽"。
+    """
+
+    global _storage_profile
+    if name not in STORAGE_PROFILES:
+        raise ValueError(f"unknown storage profile: {name}（可选 {', '.join(STORAGE_PROFILES)}）")
+    hours = STORAGE_PROFILES[name]
+    with _lock:
+        _storage_profile = name
+        for station in STATIONS:
+            runtime = _runtimes.get(station.id)
+            if runtime is None:
+                continue
+            runtime.capacity_mwh = round(station.storage_power_mw * hours, 4)
+            if runtime.soc * runtime.capacity_mwh > 0.0005:
+                runtime.exhausted = False
+        return _profile_payload()
 
 
 def _ensure_runtimes(now: float) -> None:
@@ -62,11 +117,12 @@ def _ensure_runtimes(now: float) -> None:
     if _started is None:
         _started = now
     if not _runtimes:
+        hours = STORAGE_PROFILES[_storage_profile]
         for station in STATIONS:
             _runtimes[station.id] = StationRuntime(
                 station_id=station.id,
                 soc=0.9,
-                capacity_mwh=station.storage_energy_mwh,
+                capacity_mwh=round(station.storage_power_mw * hours, 4),
                 contracted_load_mw=station.city_load_mw,
                 storage_power_mw=station.storage_power_mw,
                 last_update=now,
@@ -76,6 +132,7 @@ def _ensure_runtimes(now: float) -> None:
 def step(now: float, device_gross_mw: dict[str, float]) -> None:
     """推进一次由调用方提供时间戳的能源平衡计算。"""
 
+    global _frequency, _online_gross, _storage_headroom_mw
     with _lock:
         first_step = not _runtimes
         _ensure_runtimes(now)
@@ -83,6 +140,8 @@ def step(now: float, device_gross_mw: dict[str, float]) -> None:
         elapsed = now - (_started if _started is not None else now)
         net_by_station: dict[str, float] = {}
         demand_by_station: dict[str, float] = {}
+        online_gross: dict[str, float] = {}
+        storage_headroom = 0.0
         for station in STATIONS:
             rt = _runtimes[station.id]
             raw = {device_id: device_gross_mw.get(device_id, 0.0) for device_id in station.devices}
@@ -91,6 +150,7 @@ def step(now: float, device_gross_mw: dict[str, float]) -> None:
                 device_id: (0.0 if device_id in cut else value * gen_factor)
                 for device_id, value in raw.items()
             }
+            online_gross.update(effective)
             net = station_net_mw(station, effective) * net_factor(_events, now, station.id)
             base = station.city_load_mw
             if rt.contracted_load_mw <= 0.0:
@@ -104,6 +164,21 @@ def step(now: float, device_gross_mw: dict[str, float]) -> None:
             rt.demand_mw = demand
             net_by_station[station.id] = net
             demand_by_station[station.id] = demand
+            if storage_available(_events, now, station.id) and rt.soc > 0.0:
+                storage_headroom += rt.storage_power_mw
+
+        # 频率环只吃“同步机组出力 − 负荷”中**上级电网吃不下的那部分**：
+        # 联络线按异步互联处理，不提供惯量，只能吃 ±POOL_SUPPORT_MW 的刚性支援。
+        raw_imbalance = sum(net_by_station.values()) - sum(demand_by_station.values())
+        pool_take = max(-grid.POOL_SUPPORT_MW, min(grid.POOL_SUPPORT_MW, raw_imbalance))
+        imbalance = raw_imbalance - pool_take
+        _online_gross = dict(online_gross)
+        _storage_headroom_mw = storage_headroom
+        if not first_step:
+            _frequency = frequency.step(
+                _frequency, imbalance, online_gross, storage_headroom, TICK_SECONDS
+            )
+            _rocof_history.append(_frequency.rocof_hz_s)
 
         settled = grid.settle(grid.injections_from(net_by_station, demand_by_station))
         for station in STATIONS:
@@ -168,6 +243,9 @@ def snapshot() -> dict:
         net_by_station = {station.id: _runtimes[station.id].net_mw for station in STATIONS}
         demand_by_station = {station.id: _runtimes[station.id].demand_mw for station in STATIONS}
         settled = grid.settle(grid.injections_from(net_by_station, demand_by_station))
+        raw_imbalance = sum(net_by_station.values()) - sum(demand_by_station.values())
+        imbalance = raw_imbalance - max(-grid.POOL_SUPPORT_MW, min(grid.POOL_SUPPORT_MW, raw_imbalance))
+        freq = frequency.snapshot(_frequency, imbalance, _online_gross, _storage_headroom_mw)
         stations = []
         for station in STATIONS:
             rt = _runtimes[station.id]
@@ -197,15 +275,24 @@ def snapshot() -> dict:
         return {
             "tick_seconds": TICK_SECONDS,
             "stations": stations,
+            "frequency": freq,
+            "storage_profile": {
+                "profile": _storage_profile,
+                "label": STORAGE_PROFILE_LABELS[_storage_profile],
+                "hours": STORAGE_PROFILES[_storage_profile],
+            },
             "totals": {
                 "shortfall_mw": round(sum(item["shortfall_mw"] for item in stations), 3),
                 "demand_mw": round(sum(item["demand_mw"] for item in stations), 3),
                 "net_mw": round(sum(item["net_mw"] for item in stations), 3),
-                "max_level": max(item["level"] for item in stations),
+                "max_level": max([item["level"] for item in stations] + [freq["level"]]),
                 "station_count": len(stations),
                 "active_event_count": len(_events),
                 "curtailed_mw": settled["curtailed_mw"],
                 "unmet_mw": settled["unmet_total_mw"],
+                "grid_iterations": settled["iterations"],
+                "grid_residual_mw": settled["residual_mw"],
+                "grid_loops": settled["loop_count"],
             },
             "pool": settled["pool"],
         }
@@ -231,11 +318,16 @@ async def energy_loop() -> None:
 def _reset_for_tests() -> None:
     """仅测试使用：清空全部运行态和起始时间。"""
 
-    global _started
+    global _started, _frequency, _storage_profile, _online_gross, _storage_headroom_mw
     with _lock:
         _runtimes.clear()
         _events.clear()
         _started = None
+        _storage_profile = "demo30"
+        _frequency = frequency.FrequencyState()
+        _rocof_history.clear()
+        _online_gross = {}
+        _storage_headroom_mw = 0.0
 
 
 def inject(event: InjectedEvent) -> None:

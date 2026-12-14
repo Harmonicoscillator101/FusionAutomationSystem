@@ -82,10 +82,12 @@ class ReadmeConsistencyTest(unittest.TestCase):
 
     def test_completion_and_limit_wording(self) -> None:
         self.assertIn("/network`、`/energy`）已完成", self.content)
-        self.assertIn("没有 `/api/plan` 与 `/api/plan/apply`", self.content)
+        self.assertIn("刻意没有 `/api/plan/apply`", self.content)
         self.assertNotIn("能源模块接入…", self.content)
         self.assertIn("180 个采样槽", self.content)
         self.assertIn("不保证严格先后", self.content)
+        self.assertIn("迭代直流潮流", self.content)
+        self.assertIn("摆动方程", self.content)
 
 
 if __name__ == "__main__":

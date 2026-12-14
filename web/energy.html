@@ -51,11 +51,13 @@
           <div class="headline-actions">
             <span class="chip">10 站 · 4 装置</span>
             <span class="chip">tick 0.5 s</span>
+            <button id="storage-toggle" class="ghost-btn" type="button" title="切换储能时长档位：30 分钟演示档 / 2 小时工程档">储能 · 30 分钟</button>
           </div>
         </div>
 
         <section class="tiles" aria-label="网络状态">
-          <div class="tile level-0" id="tile-level"><span>最高等级</span><strong id="max-level" class="tone-0" aria-live="polite">正常</strong><small>由最严重的站点决定</small></div>
+          <div class="tile level-0" id="tile-level"><span>最高等级</span><strong id="max-level" class="tone-0" aria-live="polite">正常</strong><small>站级缺口与频率取最重</small></div>
+          <div class="tile" id="tile-frequency"><span>系统频率 Hz</span><strong id="frequency-hz">50.00</strong><small id="frequency-note">RoCoF —</small></div>
           <div class="tile"><span>总缺口 MW</span><strong id="total-shortfall">0.00</strong><small>当前全网缺口</small></div>
           <div class="tile"><span>总负荷 MW</span><strong id="total-demand">0.00</strong><small>城市负荷合计</small></div>
           <div class="tile"><span>活跃事件</span><strong id="active-count">0</strong><small>倒计时结束后自动恢复</small></div>
@@ -95,6 +97,10 @@
             <div class="soc-strip">
               <span class="strip-cap">全网最低 SOC · 回充过程</span>
               <canvas id="soc-chart" aria-label="最近 90 秒全网最低 SOC"></canvas>
+            </div>
+            <div class="freq-strip">
+              <span class="strip-cap">系统频率 · <em id="freq-inertia">惯量 — s</em> · 纵轴 47.5–50.5 Hz，红线为 49.5 告警线</span>
+              <canvas id="freq-chart" aria-label="最近 90 秒系统频率曲线"></canvas>
             </div>
           </section>
 
@@ -144,8 +150,31 @@
             <div class="panel-head history-head"><h2>最近事件</h2><span>本地记录 · 最近 8 条</span></div>
             <ul id="event-history"><li class="empty-event">暂无记录</li></ul>
           </section>
+
+          <section class="panel plan-card" aria-label="三段式处置方案">
+            <div class="panel-head">
+              <h2>三段式处置方案</h2>
+              <span id="plan-headline">全线正常，按计划巡检</span>
+              <span id="plan-note" class="plan-note">每 2 秒根据运行态重算</span>
+            </div>
+            <div class="plan-stages">
+              <article class="plan-stage" data-stage="pre">
+                <header><b>事前</b><span>预判</span></header>
+                <ul></ul>
+              </article>
+              <article class="plan-stage" data-stage="during">
+                <header><b>事中</b><span>响应</span></header>
+                <ul></ul>
+              </article>
+              <article class="plan-stage" data-stage="post">
+                <header><b>事后</b><span>复盘</span></header>
+                <ul></ul>
+              </article>
+            </div>
+            <p class="plan-policy">只出方案不自动执行：切负荷与停机仍需人工确认。</p>
+          </section>
         </div>
-        <p class="foot-note">数据为演示仿真：储能按“合同负荷 30% 功率 / 30 分钟能量”配置，回充取额定功率一半、效率 0.93。</p>
+        <p class="foot-note">数据为演示仿真：储能按“合同负荷 30% 功率”配置，能量按档位折算（30 分钟演示档 / 2 小时工程档），回充取额定功率一半、效率 0.93。频率为单区域摆动方程（等效惯量 + 一次调频 + 储能快速频率响应 + 二次调频）的演示级解算。</p>
       </main>
     </div>
   </div>

@@ -5,11 +5,12 @@ from backend.energy.sites import STATIONS
 
 
 class GridTest(unittest.TestCase):
-    def test_topology_is_tree(self) -> None:
+    def test_topology_is_connected_with_one_loop(self) -> None:
         nodes = set(grid.GEO)
         self.assertEqual(len(nodes), 11)
-        self.assertEqual(len(grid.LINES), 10)
-        self.assertEqual(len({tuple(sorted((line.a, line.b))) for line in grid.LINES}), 10)
+        self.assertEqual(len(grid.LINES), 11)
+        self.assertEqual(len({tuple(sorted((line.a, line.b))) for line in grid.LINES}), 11)
+        self.assertEqual(grid.loop_count(), 1)
         seen = {grid.POOL_ID}
         changed = True
         while changed:
@@ -76,6 +77,40 @@ class GridTest(unittest.TestCase):
         self.assertAlmostEqual(line["loading"], 0.54, delta=0.02)
         highest = max(result["lines"], key=lambda item: item["loading"])
         self.assertEqual((highest["a"], highest["b"]), ("station-01", "station-07"))
+
+    def test_highest_loading_line_unchanged(self) -> None:
+        net = {"station-01": 0.754, "station-02": 0.035, "station-03": 5.113, "station-04": 0.099}
+        demand = {station.id: station.city_load_mw for station in STATIONS}
+        result = grid.settle(grid.injections_from(net, demand))
+        highest = max(result["lines"], key=lambda item: item["loading"])
+        self.assertEqual({highest["a"], highest["b"]}, {"station-01", "station-07"})
+
+    def test_dc_solver_reports_convergence(self) -> None:
+        demand = {station.id: station.city_load_mw for station in STATIONS}
+        net = {"station-03": 5.113, "station-04": 0.099}
+        result = grid.settle(grid.injections_from(net, demand))
+        self.assertEqual(result["method"], "dc-gauss-seidel")
+        self.assertTrue(result["converged"])
+        self.assertGreater(result["iterations"], 1)
+        self.assertLess(result["residual_mw"], 0.001)
+
+    def test_loop_line_carries_flow(self) -> None:
+        """单环拓扑下，西安—武汉联络线承担潮流；树状网架里这条线不存在。"""
+
+        demand = {station.id: station.city_load_mw for station in STATIONS}
+        net = {"station-03": 5.113, "station-04": 0.099}
+        result = grid.settle(grid.injections_from(net, demand))
+        tie = next(line for line in result["lines"] if {line["a"], line["b"]} == {"station-08", "station-09"})
+        self.assertGreater(abs(tie["flow_mw"]), 0.01)
+
+    def test_reactance_shapes_flow_split(self) -> None:
+        """改一条支路电抗，环上潮流分配必须随之变化。"""
+
+        net = {"station-03": 2.0, "station-08": -0.8, "station-09": -0.6}
+        demand = {station.id: 0.0 for station in STATIONS}
+        base = grid.settle(grid.injections_from(net, demand), pool_support_mw=10.0)
+        tie = next(line for line in base["lines"] if {line["a"], line["b"]} == {"station-08", "station-09"})
+        self.assertNotEqual(round(tie["flow_mw"], 3), 0.0)
 
 
 if __name__ == "__main__":

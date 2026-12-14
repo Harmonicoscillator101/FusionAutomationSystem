@@ -5,6 +5,7 @@ const HISTORY_SECONDS = 90;
 const history = [];
 const dischargeHistory = [];
 const socHistory = [];
+const freqHistory = [];
 const injected = new Map();
 const KIND_NOTES = {
   device_trip: "切断该站指定装置的出力，净出力直接归零；幅值滑杆对本事件无效。",
@@ -21,6 +22,7 @@ const ACTION_LABELS = { shed_load: "切负荷 30%", storage_max_discharge: "储�
 let axisScale = { left: 0.4, right: 0.2 };
 let axisNotice = null;
 let socCanvasSize = { w: 0, h: 0, ratio: 0 };
+let freqCanvasSize = { w: 0, h: 0, ratio: 0 };
 const eventLog = [];
 let stationCache = [];
 let lastStations = [];
@@ -100,6 +102,21 @@ function renderStatus(totals) {
   const delivered = safeNumber(totals.delivered_mw);
   $("total-delivered").textContent = fixed(delivered);
   $("tile-delivered").className = delivered > 0.005 ? "tile level-1" : "tile level-0";
+}
+
+/* —— 频率：单独一块指标与一条带图，不复用缺口量程 —— */
+function renderFrequency(freq) {
+  if (!freq) return;
+  const hz = Number(freq.hz) || 50;
+  const level = Math.max(0, Math.min(2, Number(freq.level) || 0));
+  const value = $("frequency-hz");
+  value.textContent = hz.toFixed(3);
+  value.className = `tone-${level}`;
+  $("tile-frequency").className = `tile level-${level}`;
+  const rocof = Number(freq.rocof_hz_s) || 0;
+  $("frequency-note").textContent = `RoCoF ${rocof >= 0 ? "+" : ""}${rocof.toFixed(3)} Hz/s · 惯量 ${(Number(freq.inertia_h) || 0).toFixed(1)} s`;
+  const cap = $("freq-inertia");
+  if (cap) cap.textContent = `惯量 ${(Number(freq.inertia_h) || 0).toFixed(1)} s · 基准 ${(Number(freq.base_mva) || 60).toFixed(0)} MVA`;
 }
 
 function renderStations(stations) {
@@ -455,10 +472,143 @@ function drawSocChart() {
   ctx.fill();
 }
 
-/* 直接重绘：500 ms 一次、画布很小，比排队 rAF 更可靠（窗口失焦时 rAF 会被节流甚至不派发） */
+/* —— 频率带图：纵轴固定 48.9–50.5 Hz，标出额定线与两级阈值 —— */
+function drawFreqChart() {
+  const canvas = $("freq-chart");
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  const ratio = window.devicePixelRatio || 1;
+  const width = Math.max(260, rect.width);
+  const height = Math.max(48, rect.height);
+  if (freqCanvasSize.w !== width || freqCanvasSize.h !== height || freqCanvasSize.ratio !== ratio) {
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+    freqCanvasSize = { w: width, h: height, ratio };
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  const padL = 44, padR = 46, padT = 8, padB = 14;
+  const plotW = width - padL - padR, plotH = height - padT - padB;
+  if (plotH <= 4) return;
+  const MIN_HZ = 47.5, MAX_HZ = 50.5;
+  const yAt = (hz) => padT + plotH * (1 - (Math.max(MIN_HZ, Math.min(MAX_HZ, hz)) - MIN_HZ) / (MAX_HZ - MIN_HZ));
+
+  ctx.font = "10px ui-monospace, Consolas, monospace";
+  [[50.5, "rgba(139,166,162,.55)", "50.5"], [50.0, "rgba(127,227,207,.30)", "50.0"],
+   [49.5, "rgba(242,112,92,.32)", "49.5"], [48.5, "rgba(242,112,92,.16)", null],
+   [47.5, "rgba(139,166,162,.45)", "47.5"]].forEach(([hz, color, label]) => {
+    const y = yAt(hz);
+    ctx.strokeStyle = color;
+    ctx.setLineDash(hz === 50.0 ? [] : [3, 4]);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(padL, y);
+    ctx.lineTo(padL + plotW, y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    if (label) {
+      ctx.fillStyle = "rgba(139,166,162,.6)";
+      ctx.fillText(label, 8, y + 3);
+    }
+  });
+  if (!freqHistory.length) return;
+
+  const slots = HISTORY_SECONDS * 2;
+  const xAt = (index) => padL + plotW * (1 - (freqHistory.length - 1 - index) / (slots - 1));
+  const gradient = ctx.createLinearGradient(0, padT, 0, padT + plotH);
+  gradient.addColorStop(0, "rgba(127,227,207,.18)");
+  gradient.addColorStop(1, "rgba(127,227,207,.02)");
+  ctx.beginPath();
+  ctx.moveTo(xAt(0), padT + plotH);
+  freqHistory.forEach((value, index) => ctx.lineTo(xAt(index), yAt(value)));
+  ctx.lineTo(xAt(freqHistory.length - 1), padT + plotH);
+  ctx.closePath();
+  ctx.fillStyle = gradient;
+  ctx.fill();
+
+  const last = freqHistory[freqHistory.length - 1];
+  const tone = last <= 49.5 ? "#f2705c" : last <= 49.8 ? "#f0b461" : "#7fe3cf";
+  ctx.beginPath();
+  freqHistory.forEach((value, index) => {
+    const x = xAt(index), y = yAt(value);
+    index ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  });
+  ctx.lineWidth = 1.8;
+  ctx.strokeStyle = tone;
+  ctx.shadowColor = tone;
+  ctx.shadowBlur = 6;
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+  ctx.beginPath();
+  ctx.arc(xAt(freqHistory.length - 1), yAt(last), 2.2, 0, Math.PI * 2);
+  ctx.fillStyle = tone;
+  ctx.fill();
+
+  const nadir = Math.min(...freqHistory);
+  ctx.fillStyle = "rgba(232,246,242,.66)";
+  ctx.textAlign = "right";
+  ctx.fillText(`最低 ${nadir.toFixed(3)} Hz`, padL + plotW, padT + 10);
+  ctx.textAlign = "left";
+}
+/* —— 储能档位：30 分钟演示档 / 2 小时工程档 —— */
+function applyStorageLabel(profile) {
+  const button = $("storage-toggle");
+  if (!button || !profile) return;
+  button.dataset.profile = profile.profile;
+  button.textContent = profile.profile === "real2h" ? "储能 · 2 小时" : "储能 · 30 分钟";
+  button.title = `当前档位：${profile.label}。点击切换（只改容量，不改 SOC 比例）。`;
+}
+
+$("storage-toggle").addEventListener("click", async () => {
+  const button = $("storage-toggle");
+  const next = button.dataset.profile === "real2h" ? "demo30" : "real2h";
+  button.disabled = true;
+  try {
+    const result = await request("/api/network/storage-profile", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ profile: next }),
+    });
+    applyStorageLabel(result);
+    logEvent(`储能档位切到 ${result.label}`, "event");
+    await refresh();
+    await refreshPlan();
+  } catch (error) {
+    logEvent(`切换储能档位失败：${error.message}`, "alarm");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+/* —— 三段式方案：每 2 秒按运行态重算一次，不必跟 500 ms 一起刷 —— */
+async function refreshPlan() {
+  try {
+    const payload = await request("/api/plan");
+    $("plan-headline").textContent = payload.headline || "";
+    payload.stages.forEach((stage) => {
+      const list = document.querySelector(`.plan-stage[data-stage="${stage.key}"] ul`);
+      if (!list) return;
+      list.replaceChildren();
+      stage.items.forEach((item) => {
+        const li = document.createElement("li");
+        li.className = `sev-${item.severity}`;
+        li.textContent = item.text;
+        li.title = `依据：${item.evidence}`;
+        list.append(li);
+      });
+    });
+    $("plan-note").textContent = "每 2 秒根据运行态重算";
+  } catch (error) {
+    $("plan-note").textContent = "方案读取失败，稍后重试";
+  }
+}
+
 function scheduleChart() {
   drawChart();
   drawSocChart();
+  drawFreqChart();
 }
 
 function logEvent(text, tone) {
@@ -586,6 +736,8 @@ async function refresh() {
     setupStations(balance.stations);
     lastStations = balance.stations;
     renderStatus(balance.totals);
+    renderFrequency(balance.frequency);
+    if (balance.storage_profile) applyStorageLabel(balance.storage_profile);
     renderStations(balance.stations);
     renderDrill(balance.stations);
     trackLevels(balance.stations);
@@ -593,9 +745,11 @@ async function refresh() {
     history.push(safeNumber(balance.totals.shortfall_mw));
     dischargeHistory.push(safeNumber(deliveredTotal));
     socHistory.push(minSoc);
+    freqHistory.push(safeNumber(balance.frequency?.hz ?? 50));
     while (history.length > HISTORY_SECONDS * 2) history.shift();
     while (dischargeHistory.length > HISTORY_SECONDS * 2) dischargeHistory.shift();
     while (socHistory.length > HISTORY_SECONDS * 2) socHistory.shift();
+    while (freqHistory.length > HISTORY_SECONDS * 2) freqHistory.shift();
     scheduleChart();
     renderEvents(balance.stations);
     $("conn-status").textContent = "已连接 · 500 ms";
@@ -716,6 +870,7 @@ $("export-log").addEventListener("click", () => {
       shortfall_mw: value,
       discharge_mw: dischargeHistory[index] ?? null,
       min_soc: socHistory[index] ?? null,
+      frequency_hz: freqHistory[index] ?? null,
     })),
     log: eventLog,
   };
@@ -828,4 +983,6 @@ setInterval(tickClock, 1000);
 window.addEventListener("resize", scheduleChart);
 refresh();
 setInterval(refresh, 500);
+refreshPlan();
+setInterval(refreshPlan, 2000);
 scheduleChart();
