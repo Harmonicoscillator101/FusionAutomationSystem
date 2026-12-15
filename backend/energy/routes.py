@@ -159,7 +159,9 @@ def network_lines() -> dict:
     result_nodes = []
     for node in nodes:
         x, y = grid.GEO[node["id"]]
-        result_nodes.append({key: node[key] for key in ("id", "name", "city", "level", "soc", "net_mw", "demand_mw", "import_mw", "export_mw", "unmet_mw")} | {"x": x, "y": y})
+        result_nodes.append({key: node[key] for key in ("id", "name", "city", "level", "soc", "net_mw", "demand_mw", "import_mw", "export_mw", "unmet_mw")}
+                            | {key: node.get(key) for key in ("gross_mw", "aux_mw", "phase")}
+                            | {"x": x, "y": y})
     lines = line_data["lines"]
     return {
         "tick_seconds": balance["tick_seconds"],
