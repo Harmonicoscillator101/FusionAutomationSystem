@@ -1,7 +1,16 @@
 const STATION_DEVICES = { "station-01": ["tokamak-01"], "station-02": ["tokamak-02"], "station-03": ["stellarator-01"], "station-04": ["frc-01"] };
 const EVENT_LABELS = { device_trip: "装置跳机", storage_fault: "储能故障", line_limit: "线路受限", load_surge: "城市负荷突增", fuel_interrupt: "燃料供应中断" };
 const LEVEL_LABELS = ["正常", "一级告警", "二级紧急"];
+const PHASE_LABELS = {
+  flat_top: "平顶",
+  ramp_up: "爬升",
+  ramp_down: "下降",
+  cooldown: "冷却",
+  complete: "结束",
+  idle: "待机",
+};
 const HISTORY_SECONDS = 90;
+let lastPayload = null;
 const history = [];
 const dischargeHistory = [];
 const socHistory = [];
@@ -145,7 +154,31 @@ function renderStations(stations) {
     tag.textContent = STATION_DEVICES[station.id] ? "含装置" : "仅受电";
     name.replaceChildren(dot, document.createTextNode(station.city), tag);
     const hasDevice = Boolean(STATION_DEVICES[station.id]);
-    row.querySelector('[data-col="net"]').textContent = hasDevice ? fixed(station.net_mw) : "—";
+    const netCell = row.querySelector('[data-col="net"]');
+    if (hasDevice) {
+      const aux = safeNumber(station.aux_mw);
+      netCell.textContent = "";
+      netCell.append(document.createTextNode(fixed(station.net_mw)));
+      if (aux > 0.005) {
+        const auxTag = document.createElement("small");
+        auxTag.className = "aux-tag";
+        auxTag.textContent = `厂用 ${fixed(aux)}`;
+        netCell.append(auxTag);
+      }
+      const phaseLabel = PHASE_LABELS[station.phase];
+      /* 三个数都用显示值反算，保证“毛电 = 厂用 + 输配 + 上网”在提示里能对上账 */
+      const grossShown = Number(fixed(station.gross_mw));
+      const netShown = Number(fixed(station.net_mw));
+      const auxShown = Number(fixed(aux));
+      const lossShown = Math.max(grossShown - auxShown - netShown, 0);
+      netCell.title = `毛电 ${fixed(station.gross_mw)} MW = 厂用 ${fixed(aux)} MW`
+        + ` + 输配损耗 ${fixed(lossShown)} MW + 上网 ${fixed(station.net_mw)} MW`
+        + ` · 并网系数 ${fixed(station.net_fraction)}`
+        + (phaseLabel ? ` · 装置阶段 ${phaseLabel}` : "");
+    } else {
+      netCell.textContent = "—";
+      netCell.title = "";
+    }
     const importCell = row.querySelector('[data-col="import"]');
     importCell.textContent = fixed(station.import_mw);
     importCell.style.color = Number(fixed(station.import_mw)) > 0.005 ? "var(--muted)" : "";
@@ -730,6 +763,7 @@ async function refresh() {
   if (document.hidden) return;
   try {
     const payload = await request("/api/network");
+    lastPayload = payload;
     const balance = payload.balance;
     const deliveredTotal = balance.stations.reduce((sum, item) => sum + safeNumber(item.delivered_mw), 0);
     balance.totals.delivered_mw = deliveredTotal;
@@ -873,6 +907,16 @@ $("export-log").addEventListener("click", () => {
       frequency_hz: freqHistory[index] ?? null,
     })),
     log: eventLog,
+    stations: (lastPayload?.balance?.stations ?? lastStations ?? []).map((station) => ({
+      id: station.id,
+      city: station.city,
+      gross_mw: lastPayload?.network?.stations?.find((row) => row.id === station.id)?.gross_mw ?? null,
+      aux_mw: station.aux_mw ?? null,
+      net_mw: station.net_mw ?? null,
+      phase: station.phase ?? null,
+      demand_mw: station.demand_mw ?? null,
+      shortfall_mw: station.shortfall_mw ?? null,
+    })),
   };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
   const link = document.createElement("a");

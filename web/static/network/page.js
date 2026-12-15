@@ -512,6 +512,8 @@ function showTip(node, event) {
     `<div class="t">${node.city}${node.name && node.name !== "pool" ? " · " + node.name.replace("聚变电站", "") : ""}</div>
      <div class="r"><b>等级</b><span class="tone-${level}">${LEVEL_LABELS[level]}</span>
      <b>净出力</b><span>${Number(node.net_mw).toFixed(3)} MW</span>
+     ${Number(node.aux_mw) > 0.005 ? `<b>装置厂用</b><span>${Number(node.aux_mw).toFixed(3)} MW</span>
+     <b>毛电</b><span>${Number(node.gross_mw).toFixed(3)} MW</span>` : ""}
      <b>城市负荷</b><span>${Number(node.demand_mw).toFixed(3)} MW</span>
      <b>受入</b><span>${(Number(node.import_mw) || 0).toFixed(3)} MW</span>
      <b>送出</b><span>${(Number(node.export_mw) || 0).toFixed(3)} MW</span>

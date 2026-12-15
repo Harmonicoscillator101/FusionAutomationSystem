@@ -20,6 +20,16 @@ KIND_LABELS = {
 }
 
 
+_PHASE_LABELS = {
+    "ramp_up": "爬升",
+    "flat_top": "平顶",
+    "ramp_down": "下降",
+    "cooldown": "冷却",
+    "complete": "复归",
+    "idle": "待机",
+}
+
+
 def _fmt(value: float, digits: int = 2) -> str:
     return f"{value:.{digits}f}"
 
@@ -69,6 +79,20 @@ def _pre_stage(balance: dict) -> list[dict]:
             "text": f"可用储能功率 {_fmt(headroom)} MW、剩余能量 {_fmt(total_energy, 3)} MWh；"
                     f"当前为 {balance.get('storage_profile', {}).get('label', '未标注')} 档位。",
             "evidence": "frequency.storage_headroom_mw + stations[].soc",
+        })
+
+    aux = balance.get("totals", {}).get("aux_mw")
+    with_device = [row for row in stations if row.get("aux_mw", 0) > 0.005]
+    if aux is not None and with_device:
+        detail = "、".join(
+            f"{row['city']} {_fmt(row['aux_mw'])} MW" for row in with_device
+        )
+        phases = "、".join(sorted({_PHASE_LABELS.get(row.get("phase") or "", "持续发电") for row in with_device}))
+        items.append({
+            "severity": "info",
+            "text": f"装置自用电合计 {_fmt(aux)} MW（{detail}），已按运行阶段从并网出力中扣除；"
+                    f"当前阶段 {phases}。",
+            "evidence": "totals.aux_mw + stations[].aux_mw / phase",
         })
     return items
 

@@ -37,6 +37,7 @@ thead th { color: var(--dim); font-family: var(--mono); font-size: .64rem; font-
 tbody td { color: var(--muted); }
 tbody td:first-child { color: #e8f6f2; }
 .station-tag { margin-left: .5rem; color: var(--dim); font-family: var(--mono); font-size: .62rem; letter-spacing: .08em; }
+.aux-tag { display: block; margin-top: .12rem; color: var(--dim); font-family: var(--mono); font-size: .58rem; letter-spacing: .04em; }
 tbody tr.level-row-1 { background: rgba(240, 180, 97, .07); }
 tbody tr.level-row-2 { background: rgba(242, 112, 92, .09); }
 tbody tr:hover { background: rgba(127, 227, 207, .07); }

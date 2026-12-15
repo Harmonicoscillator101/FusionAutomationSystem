@@ -22,7 +22,7 @@ from .balance import (
 )
 from .events import InjectedEvent, generation_factor, load_factor, net_factor, storage_available
 from . import frequency, grid
-from .sites import STATIONS, station_net_mw
+from .sites import STATIONS, station_aux_mw, station_net_mw
 
 
 TICK_SECONDS = 0.5
@@ -46,6 +46,9 @@ class StationRuntime:
     delivered_mw: float = 0.0
     demand_mw: float = 0.0
     net_mw: float = 0.0
+    aux_mw: float = 0.0
+    gross_mw: float = 0.0
+    phase: str | None = None
     actions: list[dict] = field(default_factory=list)
     events: deque = field(default_factory=lambda: deque(maxlen=40))
     last_update: float = 0.0
@@ -129,8 +132,12 @@ def _ensure_runtimes(now: float) -> None:
             )
 
 
-def step(now: float, device_gross_mw: dict[str, float]) -> None:
-    """推进一次由调用方提供时间戳的能源平衡计算。"""
+def step(now: float, device_gross_mw: dict[str, float], phases: dict[str, str] | None = None) -> None:
+    """推进一次由调用方提供时间戳的能源平衡计算。
+
+    ``phases`` 是各装置当前运行阶段（如 flat_top / ramp_up），用于按阶段扣掉
+    装置自身的回环功率；缺省时按设计工况计算，与旧口径一致。
+    """
 
     global _frequency, _online_gross, _storage_headroom_mw
     with _lock:
@@ -151,7 +158,10 @@ def step(now: float, device_gross_mw: dict[str, float]) -> None:
                 for device_id, value in raw.items()
             }
             online_gross.update(effective)
-            net = station_net_mw(station, effective) * net_factor(_events, now, station.id)
+            net = station_net_mw(station, effective, phases) * net_factor(_events, now, station.id)
+            rt.aux_mw = station_aux_mw(station, effective, phases)
+            rt.gross_mw = sum(effective.values())
+            rt.phase = next((phases[device_id] for device_id in station.devices if phases and device_id in phases), None)
             base = station.city_load_mw
             if rt.contracted_load_mw <= 0.0:
                 rt.contracted_load_mw = base
@@ -261,6 +271,10 @@ def snapshot() -> dict:
                     "exhausted": rt.exhausted,
                     "dwell_seconds": round(rt.dwell_seconds, 3),
                     "net_mw": round(rt.net_mw, 3),
+                    "aux_mw": round(rt.aux_mw, 3),
+                    "gross_mw": round(rt.gross_mw, 3),
+                    "net_fraction": station.net_fraction,
+                    "phase": rt.phase,
                     "demand_mw": round(rt.demand_mw, 3),
                     "shortfall_mw": round(rt.shortfall_mw, 3),
                     "delivered_mw": round(rt.delivered_mw, 3),
@@ -285,6 +299,7 @@ def snapshot() -> dict:
                 "shortfall_mw": round(sum(item["shortfall_mw"] for item in stations), 3),
                 "demand_mw": round(sum(item["demand_mw"] for item in stations), 3),
                 "net_mw": round(sum(item["net_mw"] for item in stations), 3),
+                "aux_mw": round(sum(item["aux_mw"] for item in stations), 3),
                 "max_level": max([item["level"] for item in stations] + [freq["level"]]),
                 "station_count": len(stations),
                 "active_event_count": len(_events),
@@ -302,9 +317,14 @@ def _tick_once() -> None:
     """执行一次实时循环；延迟导入避免 runtime 与 routes 循环导入。"""
 
     now = monotonic()
-    from .routes import current_device_gross_mw
+    from .routes import current_device_measurements
 
-    step(now, current_device_gross_mw())
+    measurements = current_device_measurements()
+    step(
+        now,
+        {device_id: row["gross_mw"] for device_id, row in measurements.items()},
+        {device_id: row["phase"] for device_id, row in measurements.items() if row["phase"]},
+    )
 
 
 async def energy_loop() -> None:

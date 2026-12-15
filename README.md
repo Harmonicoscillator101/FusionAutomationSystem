@@ -110,7 +110,7 @@ Invoke-RestMethod $device
 
 | 请求 | 参数 | 响应键 | 用途 |
 | --- | --- | --- | --- |
-| `GET /api/network` | `stations`（5–10，默认 5） | `query`、`devices`、`network`、`totals`、`balance`、`updated_at` | 站级汇总快照，`balance` 为运行态全量 |
+| `GET /api/network` | `stations`（5–10，默认 5） | `query`、`devices`（含 `gross_mw`、`phase`）、`network`（`stations[].gross_mw/aux_mw/phase`、`totals.aux_mw`）、`totals`、`balance`、`updated_at` | 站级汇总快照，`balance` 为运行态全量；`aux_mw` 是装置自用（回环）功率 |
 | `GET /api/network/lines` | 无 | `tick_seconds`、`solver`、`pool`、`nodes`、`lines`、`totals` | 网架拓扑、每条线路潮流与各站受送电，供 `/network` 绘图；`solver` 给出迭代次数、残差与独立回路数 |
 | `GET /api/network/stations` | 无 | `id`、`name`、`city`、`label`、`net_fraction`、`storage_power_mw`、`storage_energy_mwh`、`devices` | 十座电站的静态配置（储能功率为铭牌，容量按当前档位折算） |
 | `GET /api/network/storage-profile` | 无 | `profile`、`label`、`hours`、`options[]` | 当前储能时长档位（`demo30` 0.5 h / `real2h` 2 h） |
@@ -163,6 +163,7 @@ Invoke-RestMethod $device
 - `/energy` 底部“三段式处置方案”每 2 秒取一次 `GET /api/plan`，把当前运行态整理成事前预判、事中响应、事后复盘三栏，每条都带 `severity` 与 `evidence`（悬停可见来源字段），并明确写“只出方案不自动执行”。
 - `/energy` 的站级表共九列（电站、净出力、受入、城市负荷、缺口、储能、SOC、事件、建议），可点表头按缺口排序、勾选“只看告警站”；“建议”列渲染后端 `actions`（第一个动作 + 剩余条数，悬停看完整说明），把“切负荷 30% / 储能满放 / 升级通知”从白算变成可见。点任一行会跳到 `/network?focus=<station-id>`，拓扑页只把该站与相连线路描成青色高亮，不改任何数据。页面的“导出记录”按钮把当前 90 秒采样（缺口、放电、最低 SOC）与最近 8 条事件日志存成 JSON，纯前端产物，不是后端归档。
 - 并网折算使用 `backend/energy/sites.py` 中 `STATIONS` 的分站效率 `net_fraction`（0.85–0.96），不复用 `backend/demo.py` 的 `STATION_NET_FRACTION = 0.9`；后者只服务首页演示的需求预设（`PRESET_DEMAND_FRACTION = 0.95`）。若后续要回到单一常量，只需改 `sites.py` 的取值，不影响 `demo.py`。
+- 装置侧的**能量输入接口**（装置自己吃掉的那部分电，即回环功率/厂用电）已经接上：`sites.RECIRC_AT_FLAT_TOP` 给每台装置一个平顶工况比例（托卡马克 6.0%、仿星器 5.0%、FRC 7.0%），再由 `PHASE_RECIRC_FACTOR` 按运行阶段缩放（平顶 1.0、爬升 1.7、下降 1.4、冷却 0.5、待机 0.35、结束 0），于是“毛电 − 厂用 − 输配损耗 = 上网”。为了不动团队既定的分站并网系数，`station_grid_factor = net_fraction /(1 − 平顶比例)`，平顶工况下净出力与旧口径逐位一致；也因为这个约束，回环比例只能取 5–7%（真实装置通常在 10–25%），这是**刻意让位**给原有口径的结果，不是物理取值。响应里 `stations[].aux_mw`、`stations[].gross_mw`、`stations[].phase`、`balance.totals.aux_mw`、`devices[].phase` 都是新字段；`/energy` 的净出力单元格下方显示“厂用 x.xx”，悬停可看到毛电 = 厂用 + 输配 + 上网的对账式说明。
 
 ### 已知限制
 

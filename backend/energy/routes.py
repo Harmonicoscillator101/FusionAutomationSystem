@@ -34,12 +34,12 @@ class InjectRequest(BaseModel):
     magnitude: float | None = None
 
 
-def current_device_gross_mw() -> dict[str, float]:
-    """读取当前各装置的毛电功率，供网络快照使用。
+def current_device_measurements() -> dict[str, dict]:
+    """读取各装置的毛电功率与当前运行阶段。
 
-    必须走 ``digital_twin.snapshot`` 的阶段感知口径：托卡马克的脉冲阶段、
-    保护锁死与全系统演示故障只存在于这条路径上。此前按 ``inputs`` 重算，
-    会出现"Mission 已保护停机、能源侧仍按额定出力发电"的跨页矛盾。
+    必须走 ``digital_twin.snapshot``：托卡马克的脉冲阶段、保护锁死与全系统
+    演示故障只存在于这条路径上。阶段用于按运行状态扣减装置回环功率（厂用电），
+    待机与爬升阶段的取电水平不同，这是装置“能量输入”接口在能源侧的落点。
     """
 
     with state_lock:
@@ -48,11 +48,36 @@ def current_device_gross_mw() -> dict[str, float]:
         for device_id in DEVICES:
             device = device_metadata(device_id)
             state = current_state(device)
-            result[device_id] = snapshot(device, state, now)["outputs"]["gross_electric_mwe"]
+            payload = snapshot(device, state, now)
+            phase = None
+            pulse = payload.get("pulse")
+            if isinstance(pulse, dict):
+                phase = pulse.get("phase")
+            result[device_id] = {
+                "gross_mw": payload["outputs"]["gross_electric_mwe"],
+                "phase": phase,
+            }
         return result
 
 
-def build_network_payload(count: int, device_gross_mw: dict[str, float], balance: dict | None = None) -> dict:
+def current_device_gross_mw() -> dict[str, float]:
+    """读取当前各装置的毛电功率（兼容旧调用方）。"""
+
+    return {device_id: row["gross_mw"] for device_id, row in current_device_measurements().items()}
+
+
+def current_device_phases() -> dict[str, str]:
+    """读取当前各装置的运行阶段，未给出阶段（非脉冲装置）时不返回该键。"""
+
+    return {device_id: row["phase"] for device_id, row in current_device_measurements().items() if row["phase"]}
+
+
+def build_network_payload(
+    count: int,
+    device_gross_mw: dict[str, float],
+    balance: dict | None = None,
+    phases: dict[str, str] | None = None,
+) -> dict:
     """构建稳定、可直接返回给前端的电站网络数据。
 
     ``balance`` 若给出，站点行的净出力与缺口一律取运行态缓存值。否则
@@ -60,7 +85,7 @@ def build_network_payload(count: int, device_gross_mw: dict[str, float], balance
     """
 
     selected_stations = select_stations(count)
-    network = network_snapshot(device_gross_mw, selected_stations)
+    network = network_snapshot(device_gross_mw, selected_stations, phases)
     if balance:
         rows = {row["id"]: row for row in balance.get("stations", [])}
         totals = {"gross_mw": 0.0, "net_mw": 0.0}
@@ -73,7 +98,11 @@ def build_network_payload(count: int, device_gross_mw: dict[str, float], balance
             totals["net_mw"] += live["net_mw"]
         network["totals"]["net_mw"] = round(totals["net_mw"], 3)
     devices = [
-        {"id": device_id, "gross_mw": round(device_gross_mw[device_id], 3)}
+        {
+            "id": device_id,
+            "gross_mw": round(device_gross_mw[device_id], 3),
+            "phase": (phases or {}).get(device_id),
+        }
         for device_id in DEVICES
         if device_id in device_gross_mw
     ]
@@ -91,7 +120,10 @@ def network(stations: int = Query(5, ge=5, le=10)) -> dict:
     """返回指定数量电站的当前网络快照。"""
 
     balance = balance_snapshot()
-    payload = build_network_payload(stations, current_device_gross_mw(), balance)
+    measurements = current_device_measurements()
+    device_gross_mw = {device_id: row["gross_mw"] for device_id, row in measurements.items()}
+    phases = {device_id: row["phase"] for device_id, row in measurements.items() if row["phase"]}
+    payload = build_network_payload(stations, device_gross_mw, balance, phases)
     payload["balance"] = balance
     return payload
 
