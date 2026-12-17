@@ -33,11 +33,25 @@ _advisories: list[dict] = []
 _seen_shed: dict[str, float] = {}
 
 THRESHOLDS = {
-    "first": "参数偏离基线 ≥ 20%，或负荷倍率 ≥ 1.2，或线路降额 ≥ 20%，或站级升到一级告警：Agent 主动汇报风险与方案，等待人类确认",
-    "second": "te > 20 或 ti > 30 或 ne > 20，或负荷倍率 ≥ 1.5，或线路降额 ≥ 50%，或站级升到二级告警：Agent 先斩后奏并事后补报",
+    "first": "任一参数偏离基线 ≥ 20%，或负荷倍率 ≥ 1.2，或线路降额 ≥ 20%，或站级升到一级告警：Agent 主动汇报风险与方案，等待人类确认",
+    "second": "任一参数偏离基线 ≥ 50% 或超过硬上限（te>40 / ti>40 / ne>25），或负荷倍率 ≥ 1.5，或线路降额 ≥ 50%，或站级升到二级告警：Agent 先斩后奏（回退注入前基线 / 自动切负荷）并事后补报",
 }
-SAFE_INPUT_LIMITS = {"te": 20.0, "ti": 30.0, "ne": 20.0}
+# 装置物理校验硬上限（PlasmaInputs 上限 te/ti 80、ne 30），仅用于极端越界兜底；
+# 判级以“相对注入前基线的偏离”为准，避免按固定 20/30 截断反而把毛电抬到 30 MW 以上。
+HARD_CEILING = {"te": 40.0, "ti": 40.0, "ne": 25.0}
+PARAM_MAX = {"te": 80.0, "ti": 80.0, "ne": 30.0}
+SECOND_DEVIATION = 0.50
 AUTO_SHED_RATIO = 0.30
+
+
+def _fmt_inputs(values: dict) -> str:
+    parts = []
+    for key in ("te", "ti", "ne"):
+        if key in values:
+            parts.append(f"{key}={values[key]}")
+    if "fuel" in values:
+        parts.append(f"fuel={values['fuel']}")
+    return " / ".join(parts)
 
 
 def _predict_gross(device_id: str, inputs: dict) -> float:
@@ -101,6 +115,11 @@ def create_request(payload: dict) -> dict:
         ("C", "激进方案", 1.5, "high", "超调幅度最大，接近运行边界，存在约束破裂与热负荷超限风险"),
     ]
     options = []
+    # 方案不得越过二级阈值（相对基线 +50%），也不得越过物理校验上限
+    caps = {
+        key: min(PARAM_MAX[key], max(float(base_inputs[key]), round(float(base_inputs[key]) * (1.0 + SECOND_DEVIATION), 2)))
+        for key in ("te", "ti", "ne")
+    }
     for option_id, label, factor, risk_level, rationale in specs:
         delta = sign * (pct / 100.0) * factor
         raw = {
@@ -109,14 +128,14 @@ def create_request(payload: dict) -> dict:
             "ne": base_inputs["ne"] * (1 + delta * 0.5),
         }
         changes = {
-            "te": round(min(SAFE_INPUT_LIMITS["te"], max(2.0, raw["te"])), 2),
-            "ti": round(min(SAFE_INPUT_LIMITS["ti"], max(2.0, raw["ti"])), 2),
-            "ne": round(min(SAFE_INPUT_LIMITS["ne"], max(2.0, raw["ne"])), 2),
+            "te": round(min(caps["te"], max(2.0, raw["te"])), 2),
+            "ti": round(min(caps["ti"], max(2.0, raw["ti"])), 2),
+            "ne": round(min(caps["ne"], max(2.0, raw["ne"])), 2),
         }
         clamped = any(changes[key] != round(raw[key], 2) for key in changes)
         predicted = _predict_gross(device_id, base_inputs | changes)
         if clamped:
-            rationale = rationale + "；目标幅度触及装置安全上限，已按安全限值截断"
+            rationale = rationale + "；目标幅度触及相对基线的安全包络（+50%），已按包络上限截断"
         options.append({
             "id": option_id,
             "label": label,
@@ -181,7 +200,7 @@ def approve_request(request_id: str, option_id: str) -> dict:
         "before_gross_mw": before,
         "after_gross_mw": after,
         "delta_mw": round(after - before, 4),
-        "message": f"已按方案 {option_id} 调整 {proposal['device']} 参数：{option['changes']}，毛电 {before} → {after} MW。",
+        "message": f"已按方案 {option_id} 调整 {proposal['device']} 参数：{_fmt_inputs(option['changes'])}，毛电 {before} → {after} MW。",
     }
     with _lock:
         _pending = None
@@ -211,14 +230,6 @@ def reject_request(request_id: str) -> dict:
 
 # —— 类型②：外部异常参数（自由 JSON） ——
 
-def _clamp_inputs(inputs: dict) -> dict:
-    return {
-        "te": min(SAFE_INPUT_LIMITS["te"], float(inputs.get("te", SAFE_INPUT_LIMITS["te"]))),
-        "ti": min(SAFE_INPUT_LIMITS["ti"], float(inputs.get("ti", SAFE_INPUT_LIMITS["ti"]))),
-        "ne": min(SAFE_INPUT_LIMITS["ne"], float(inputs.get("ne", SAFE_INPUT_LIMITS["ne"]))),
-    }
-
-
 def submit_signal(payload: dict) -> dict:
     if not isinstance(payload, dict) or not payload:
         raise ValueError("请输入非空的 JSON 对象，例如 {\"device\":{\"id\":\"stellarator-01\",\"inputs\":{\"te\":22}}}")
@@ -226,6 +237,7 @@ def submit_signal(payload: dict) -> dict:
     autonomous: list[dict] = []
     applied: dict = {}
     now = time.monotonic()
+    shed_seconds: float = 30.0
     device_block = payload.get("device")
     if isinstance(device_block, dict):
         device_id = str(device_block.get("id") or payload.get("device_id") or "")
@@ -257,22 +269,51 @@ def submit_signal(payload: dict) -> dict:
                 deviation = abs(new - old) / max(old, 1e-6)
                 if deviation > worst_deviation:
                     worst_deviation, worst_key = deviation, key
-            critical_param = any(float(cleaned.get(k, 0)) > limit for k, limit in SAFE_INPUT_LIMITS.items())
-            if critical_param or worst_deviation >= 0.5:
+            critical_param = any(
+                float(cleaned.get(k, 0)) > limit for k, limit in HARD_CEILING.items()
+            )
+            if critical_param or worst_deviation >= SECOND_DEVIATION:
+                revert = {
+                    key: before["inputs"][key]
+                    for key in ("te", "ti", "ne")
+                    if key in before["inputs"] and cleaned.get(key) != before["inputs"][key]
+                }
+                restored = None
+                try:
+                    if revert:
+                        patch_device_inputs(device_id, revert)
+                    restored = _read_device(device_id)
+                except Exception:  # noqa: BLE001 - 回退失败要在 finding 里明说，不能假装成功
+                    restored = None
                 findings.append({
                     "severity": "critical",
                     "title": f"装置 {device_id} 参数越过安全边界",
-                    "detail": f"{worst_key} 偏离基线 {worst_deviation * 100:.0f}%，新输入 {cleaned}；毛电 {before['gross_mw']} → {after['gross_mw']} MW。",
-                    "suggestion": f"立即将 {device_id} 参数回退到安全限值（te≤20, ti≤30, ne≤20），随后人工复核。",
+                    "detail": (
+                        f"{worst_key} 偏离基线 {worst_deviation * 100:.0f}%，新输入 {_fmt_inputs(cleaned)}；"
+                        f"毛电 {before['gross_mw']} → {after['gross_mw']} MW。"
+                    ),
+                    "autonomous": True,
+                    "suggestion": (
+                        f"已先斩后奏：将 {device_id} 回退到注入前基线（{_fmt_inputs(revert)}），"
+                        + (f"毛电回到 {restored['gross_mw']} MW，" if restored else "但回退接口未成功，请立即人工处理，")
+                        + "事后补报。"
+                    ),
                 })
-                safe = _clamp_inputs(after["inputs"])
-                patch_device_inputs(device_id, safe)
-                safe_after = _read_device(device_id)
-                autonomous.append({
-                    "action": "装置参数回退至安全限值",
-                    "detail": f"已先斩后奏：{device_id} 的 te/ti/ne 压到 {safe}，毛电回到 {safe_after['gross_mw']} MW，事后补报。",
-                })
-                applied["device"]["auto_reverted_to"] = safe
+                if restored is not None:
+                    autonomous.append({
+                        "action": "装置参数回退至注入前基线",
+                        "detail": (
+                            f"已先斩后奏：{device_id} 参数由（{_fmt_inputs(cleaned)}）回退到（{_fmt_inputs(revert)}），"
+                            f"毛电回到 {restored['gross_mw']} MW（原基线 {before['gross_mw']} MW），事后补报。"
+                        ),
+                    })
+                    applied["device"]["auto_reverted_to"] = revert
+                    applied["device"]["gross_restored_mw"] = restored["gross_mw"]
+                else:
+                    autonomous.append({
+                        "action": "装置参数回退失败",
+                        "detail": f"{device_id} 自动回退失败，参数仍为 {cleaned}，请立即人工处理。",
+                    })
             elif worst_deviation >= 0.2:
                 findings.append({
                     "severity": "warn",
@@ -296,6 +337,7 @@ def submit_signal(payload: dict) -> dict:
         except (TypeError, ValueError) as exc:
             raise ValueError("load 需要 multiplier 与可选 duration_seconds") from exc
         station = station_by_id(station_id)
+        shed_seconds = duration
         magnitude = min(0.95, max(0.05, multiplier - 1.0)) if multiplier > 1.0 else None
         if magnitude is None:
             findings.append({"severity": "info", "title": "负荷倍率未超过 1，无需动作", "detail": f"{station.city} multiplier={multiplier}", "suggestion": "无。"})
@@ -314,10 +356,10 @@ def submit_signal(payload: dict) -> dict:
                         "detail": f"负荷倍率达到第二阈值（≥1.5），持续 {duration:g} 秒，可能直接造成大面积缺口。",
                         "suggestion": f"立即对 {station.city} 切负荷 {int(AUTO_SHED_RATIO * 100)}%，随后人工复核。",
                     })
-                    ratio = runtime.set_auto_shed(station_id, AUTO_SHED_RATIO)
+                    ratio = runtime.set_auto_shed(station_id, AUTO_SHED_RATIO, shed_seconds)
                     autonomous.append({
                         "action": "自动切负荷",
-                        "detail": f"已先斩后奏：{station.city} 自动切负荷 {int(ratio * 100)}%，事后补报。",
+                        "detail": f"已先斩后奏：{station.city} 自动切负荷 {int(ratio * 100)}%，{shed_seconds:g} 秒后随异常结束自动恢复负荷，事后补报。",
                     })
                 elif multiplier >= 1.2:
                     findings.append({
@@ -340,6 +382,7 @@ def submit_signal(payload: dict) -> dict:
         if not 0.05 <= derate <= 0.95:
             raise ValueError("line.derate 须在 0.05–0.95 之间")
         event = InjectedEvent(uuid4().hex, "line_limit", station_id, None, now, duration, derate)
+        shed_seconds = duration
         runtime.upsert(event)
         applied["line"] = {"station": station_id, "derate": derate, "duration_seconds": duration}
         if derate >= 0.5:
@@ -348,8 +391,8 @@ def submit_signal(payload: dict) -> dict:
                 "detail": "线路降额达到第二阈值（≥50%），该站出力可能被大幅削减。",
                 "suggestion": f"建议立即对 {station.city} 切负荷 {int(AUTO_SHED_RATIO * 100)}% 并隔离受阻通道。",
             })
-            ratio = runtime.set_auto_shed(station_id, AUTO_SHED_RATIO)
-            autonomous.append({"action": "自动切负荷", "detail": f"已先斩后奏：{station.city} 自动切负荷 {int(ratio * 100)}%，事后补报。"})
+            ratio = runtime.set_auto_shed(station_id, AUTO_SHED_RATIO, shed_seconds)
+            autonomous.append({"action": "自动切负荷", "detail": f"已先斩后奏：{station.city} 自动切负荷 {int(ratio * 100)}%，{shed_seconds:g} 秒后随异常结束自动恢复负荷，事后补报。"})
         elif derate >= 0.2:
             findings.append({
                 "severity": "warn", "title": f"{station.city} 线路出力受限 {derate * 100:.0f}%",
@@ -387,8 +430,8 @@ def submit_signal(payload: dict) -> dict:
                 "suggestion": "建议执行二级响应：切负荷 30%、储能最大放电、升级通知。",
             })
             if station_id not in runtime.auto_shed_state():
-                ratio = runtime.set_auto_shed(station_id, AUTO_SHED_RATIO)
-                autonomous.append({"action": "自动切负荷", "detail": f"已先斩后奏：{row['city']} 自动切负荷 {int(ratio * 100)}%，事后补报。"})
+                ratio = runtime.set_auto_shed(station_id, AUTO_SHED_RATIO, shed_seconds)
+                autonomous.append({"action": "自动切负荷", "detail": f"已先斩后奏：{row['city']} 自动切负荷 {int(ratio * 100)}%，{shed_seconds:g} 秒后随异常结束自动恢复负荷，事后补报。"})
         elif row["level"] == 1:
             findings.append({
                 "severity": "warn", "title": f"{row['city']} 站级升到一级告警",
@@ -474,9 +517,23 @@ def agent_state() -> dict:
     else:
         status = "normal"
     recent = runtime.recent_events(1)
-    utterance = recent[-1]["text"] if recent else "全网红线监视中，暂无需人类决策的事项。"
+    alert_names = [item["name"] for item in children if item["status"] == "alert"]
+    warn_names = [item["name"] for item in children if item["status"] == "warn"]
+    shed = runtime.auto_shed_state()
+    shed_text = "、".join(
+        f"{station_by_id(sid).city} 切负荷 {int(ratio * 100)}%"
+        for sid, ratio in shed.items() if any(s.id == sid for s in STATIONS)
+    )
     if pending is not None:
         utterance = f"已收到决策层需求并提出 {len(pending['options'])} 个方案，正等待批准（推荐方案 {pending['recommended']}）。"
+    elif any_alert:
+        utterance = f"检测到告警：{'、'.join(alert_names)} 状态异常，已主动上报并按二级阈值处置，请复核。"
+    elif shed_text:
+        utterance = f"已先斩后奏：{shed_text}，异常结束后自动恢复负荷。"
+    elif any_warn:
+        utterance = f"检测到注意项：{'、'.join(warn_names)}，已上报等待人类确认。"
+    else:
+        utterance = "全网红线监视中，暂无需人类决策的事项。"
     return {
         "thresholds": THRESHOLDS,
         "pending": pending,

@@ -68,6 +68,7 @@ _online_gross: dict[str, float] = {}
 _storage_headroom_mw = 0.0
 _event_log: deque = deque(maxlen=60)
 _auto_shed: dict[str, float] = {}   # “先斩后奏”自动切负荷比例，按站
+_auto_shed_until: dict[str, float] = {}  # 自动切负荷到期时刻（monotonic），到期自动恢复负荷
 _shed_ratio: float = 0.0
 LEVEL_LABELS = {0: "正常", 1: "一级告警", 2: "二级紧急"}
 
@@ -217,6 +218,7 @@ def step(
     with _lock:
         first_step = not _runtimes
         _ensure_runtimes(now)
+        _purge_auto_shed()
         _events[:] = [event for event in _events if not event.expired(now)]
         elapsed = now - (_started if _started is not None else now)
         net_by_station: dict[str, float] = {}
@@ -462,6 +464,7 @@ def _reset_for_tests() -> None:
         _events.clear()
         _event_log.clear()
         _auto_shed.clear()
+        _auto_shed_until.clear()
         _started = None
         _storage_profile = "demo30"
         _frequency = frequency.FrequencyState()
@@ -562,7 +565,17 @@ def clear_events() -> int:
         count = len(_events)
         _events.clear()
         _auto_shed.clear()
+        _auto_shed_until.clear()
         return count
+
+
+def _purge_auto_shed() -> None:
+    """调用方需持有 _lock：到期即撤销自动切负荷，避免异常结束后负荷永久偏低。"""
+    now = monotonic()
+    expired = [sid for sid, until in _auto_shed_until.items() if now >= until]
+    for sid in expired:
+        _auto_shed.pop(sid, None)
+        _auto_shed_until.pop(sid, None)
 
 
 def started_at() -> float | None:
@@ -570,20 +583,28 @@ def started_at() -> float | None:
         return _started
 
 
-def set_auto_shed(station_id: str, ratio: float) -> float:
-    """“先斩后奏”：为某站设置自动切负荷比例（0–0.5），下一拍生效。"""
+def set_auto_shed(station_id: str, ratio: float, duration_seconds: float | None = None) -> float:
+    """“先斩后奏”：为某站设置自动切负荷比例（0–0.5），下一拍生效。
+
+    ``duration_seconds`` 给定时到期自动恢复负荷；缺省按 30 秒。
+    """
 
     with _lock:
+        _purge_auto_shed()
         ratio = max(0.0, min(0.5, ratio))
         if ratio <= 0.0:
             _auto_shed.pop(station_id, None)
+            _auto_shed_until.pop(station_id, None)
         else:
             _auto_shed[station_id] = ratio
+            span = 30.0 if duration_seconds is None else max(1.0, float(duration_seconds))
+            _auto_shed_until[station_id] = monotonic() + span
         return ratio
 
 
 def auto_shed_state() -> dict[str, float]:
     with _lock:
+        _purge_auto_shed()
         return dict(_auto_shed)
 
 

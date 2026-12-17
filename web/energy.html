@@ -197,7 +197,7 @@
                 <div id="signal-result" class="agent-report">暂无异常上报。</div>
               </div>
             </div>
-            <p class="agent-threshold" id="agent-threshold-note">两级阈值：第一级主动汇报并等待确认；第二级（te&gt;20 / ti&gt;30 / ne&gt;20 / 负荷≥1.5 倍 / 线路降额≥50% / 站级二级）Agent 先斩后奏并事后补报。</p>
+            <p class="agent-threshold" id="agent-threshold-note">两级阈值（均相对注入前基线）：第一级为任一参数偏离 ≥20% / 负荷≥1.2 倍 / 线路降额≥20% / 站级一级，Agent 主动汇报并等待确认；第二级为偏离 ≥50% 或超硬上限（te&gt;40 / ti&gt;40 / ne&gt;25）/ 负荷≥1.5 倍 / 线路降额≥50% / 站级二级，Agent 先斩后奏：装置参数回退到注入前基线、或自动切负荷 30%（异常结束后自动恢复负荷），事后补报。</p>
           </section>
 
           <section class="panel plan-card" aria-label="三段式处置方案">

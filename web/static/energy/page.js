@@ -1207,9 +1207,12 @@ function renderAgent(data) {
     pendingProposal = null;
     renderProposal(null);
   }
-  if (!lastSignalReport) {
-    $("signal-result").innerHTML = advisoryHtml((data.advisories || [])[(data.advisories || []).length - 1]);
+  const latest = lastSignalReport || (data.advisories || [])[(data.advisories || []).length - 1];
+  let extra = "";
+  if (latest && (latest.autonomous || []).some((item) => item.action === "自动切负荷") && !Object.keys(data.auto_shed || {}).length) {
+    extra = `<div class="sev-ok">当前无生效中的自动切负荷：异常已到期，负荷已自动恢复。</div>`;
   }
+  $("signal-result").innerHTML = advisoryHtml(latest) + extra;
 }
 
 async function refreshAgent() {

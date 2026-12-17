@@ -173,7 +173,7 @@ Invoke-RestMethod $device
 - **全系统演示会话**：`/api/network` 的 `balance.demo` 暴露当前 `run_id / active / elapsed_seconds`，`/energy` 顶部有“系统演示 · 运行中 / 未启动”的胶囊（点击去首页）。`/api/demo/{run_id}/stop` 会调用 `energy.runtime.clear_events()` 并清除所有 `external_fault`，避免演示停止后能源侧注入还在跑。
 - **首页净出力同口径**：`backend/demo.py` 的 `grid.generation_mw` 优先取能源侧十站并网净出力合计（`grid.net_basis="energy"`），取不到时才退回旧的“毛电 × 0.90”估算（`net_basis="estimate"`）；预设需求同样按该净出力 × 0.95 计算。首页说明文案随 `net_basis` 切换为“净出力与能源中枢同口径”。
 - **站数切换**：`/energy` 顶部“显示站数”可在 5–10 之间切换，前端按 `/api/network?stations=N` 返回的站点集合渲染表格与指标（频率仍为全网频率），便于演示未来 5–10 站规模的聚变电站网络。
-- **分层 Agent 与两类测试事件**（`/energy` 顶部“分层 Agent · 站控台”面板）：统筹 Agent 下方分列托卡马克/仿星器/场反位形/储能/频率与网架子 Agent；站控台按站切换，展示 `/api/network` 的净出力、负荷、SOC、自动切负荷等，并可直接修改该站聚变装置的 `te/ti/ne`。类型①需求经 `POST /api/energy/request` 生成 A/B/C 三方案（均按装置安全限值截断），批准后经 `PATCH /api/digital-twin/devices/{id}/inputs` 真正调参；类型②异常用自由 JSON 提交到 `POST /api/energy/signal`（`device`/`load`/`line`/`storage` 四块可任选），越过一级阈值主动汇报，越过二级阈值时装置参数回退至安全限值或对该站自动切负荷 30%，并在快照中以 `shed_ratio` 体现。
+- **分层 Agent 与两类测试事件**（`/energy` 顶部“分层 Agent · 站控台”面板）：统筹 Agent 下方分列托卡马克/仿星器/场反位形/储能/频率与网架子 Agent；站控台按站切换，展示 `/api/network` 的净出力、负荷、SOC、自动切负荷等，并可直接修改该站聚变装置的 `te/ti/ne`。类型①需求经 `POST /api/energy/request` 生成 A/B/C 三方案（均限制在相对基线 +50% 的安全包络内），批准后经 `PATCH /api/digital-twin/devices/{id}/inputs` 真正调参；类型②异常用自由 JSON 提交到 `POST /api/energy/signal`（`device`/`load`/`line`/`storage` 四块可任选），偏离基线 ≥20% 主动汇报，≥50% 或超过硬上限时先斩后奏：装置参数回退到注入前基线，或对该站自动切负荷 30%（随异常结束自动恢复负荷），并在快照中以 `shed_ratio` 体现。
 - **未挂接装置**：数字孪生允许 `POST /api/digital-twin/devices` 注册新装置，但 `sites.STATIONS` 只映射固定的四台；新装置若未挂接站点，会出现在 `/api/network` 的 `unassigned_devices` 与 `/energy` 表头注记里，不再被静默丢弃（暂不自动分配站点）。
 
 ### 已知限制
@@ -186,7 +186,7 @@ Invoke-RestMethod $device
 - 能源侧读取装置出力走数字孪生的阶段感知快照，因此装置保护、停机与全系统演示故障会真实反映为净出力归零；未启动演示时托卡马克净出力为 0，属预期行为。
 - 装置侧动作只出建议：`level ≥ 1` 时 `actions` 记录建议与是否需确认，不调用 `PATCH /inputs`；前端只展示建议，不自动执行。
 - `/api/plan` 是**只读**的三段式方案，刻意没有 `/api/plan/apply`：切负荷与停机仍需人工确认，接口本身不提供执行入口（类型①的调参走 `/api/energy/request` 人工批准路径；类型②的先斩后奏只自动执行“回退至安全限值 / 本站切负荷 30%”两种预设动作）。
-- 能源侧 Agent 的阈值与方案系数为演示级固定值（偏离 20%/负荷 1.2/降额 20% 为一级；安全限值 `te≤20, ti≤30, ne≤20`、负荷 1.5/降额 50% 为二级）；自动切负荷 30% 计入 `shed_ratio` 直至停演示或清事件；装置物理仿真细化后应改由各堆型自身上报监视指标。
+- 能源侧 Agent 的阈值与方案系数为演示级固定值（参数偏离基线 20%/负荷 1.2/降额 20% 为一级；偏离 50% 或硬上限 te>40、ti>40、ne>25、负荷 1.5/降额 50% 为二级）；自动切负荷 30% 随异常时长到期后自动恢复；装置物理仿真细化后应改由各堆型自身上报监视指标。
 
 ## 当前目录
 
