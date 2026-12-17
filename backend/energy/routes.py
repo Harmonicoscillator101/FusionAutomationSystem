@@ -3,7 +3,7 @@
 from time import monotonic
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..digital_twin import (
@@ -18,7 +18,7 @@ from .sites import STATIONS, network_snapshot, select_stations, station_label
 from .runtime import snapshot as balance_snapshot
 from . import runtime
 from .events import DEFAULT_MAGNITUDE, InjectedEvent, summarize, validate
-from . import grid, plan as plan_builder
+from . import grid, plan as plan_builder, agent
 
 
 router = APIRouter(prefix="/api", tags=["energy"])
@@ -56,6 +56,7 @@ def current_device_measurements() -> dict[str, dict]:
             result[device_id] = {
                 "gross_mw": payload["outputs"]["gross_electric_mwe"],
                 "phase": phase,
+                "aux_mw": payload["outputs"].get("auxiliary_mw", 0.0),
             }
         return result
 
@@ -305,3 +306,56 @@ def read_plan(stations: int = Query(10, ge=5, le=10)) -> dict:
     payload["generated_at"] = utc_timestamp()
     payload["stations"] = stations
     return payload
+
+
+@router.get("/energy/agent")
+def read_agent_state() -> dict:
+    """分层 Agent 状态、待批准需求、最近异常上报、各装置参数与两级阈值说明。"""
+
+    return agent.agent_state()
+
+
+@router.post("/energy/request")
+def create_energy_request(payload: dict = Body(...)) -> dict:
+    """类型①：决策层主动提出调出力需求，Agent 调研后返回多个方案、推荐项与风险。"""
+
+    try:
+        return agent.create_request(payload)
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/energy/request/{request_id}/approve")
+def approve_energy_request(request_id: str, payload: dict = Body(...)) -> dict:
+    """批准某个方案并真正调整装置参数，返回调参前后毛电。"""
+
+    try:
+        return agent.approve_request(request_id, str(payload.get("option_id", "B")))
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/energy/request/{request_id}/reject")
+def reject_energy_request(request_id: str) -> dict:
+    """否决待批准需求，不改装置参数。"""
+
+    try:
+        return agent.reject_request(request_id)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.post("/energy/signal")
+def submit_energy_signal(payload: dict = Body(...)) -> dict:
+    """类型②：自由 JSON 异常参数入口；Agent 主动侦测越限并汇报，越过第二阈值时先斩后奏。"""
+
+    try:
+        return agent.submit_signal(payload)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, f"异常参数未被接受：{exc}") from exc

@@ -173,6 +173,7 @@ Invoke-RestMethod $device
 - **全系统演示会话**：`/api/network` 的 `balance.demo` 暴露当前 `run_id / active / elapsed_seconds`，`/energy` 顶部有“系统演示 · 运行中 / 未启动”的胶囊（点击去首页）。`/api/demo/{run_id}/stop` 会调用 `energy.runtime.clear_events()` 并清除所有 `external_fault`，避免演示停止后能源侧注入还在跑。
 - **首页净出力同口径**：`backend/demo.py` 的 `grid.generation_mw` 优先取能源侧十站并网净出力合计（`grid.net_basis="energy"`），取不到时才退回旧的“毛电 × 0.90”估算（`net_basis="estimate"`）；预设需求同样按该净出力 × 0.95 计算。首页说明文案随 `net_basis` 切换为“净出力与能源中枢同口径”。
 - **站数切换**：`/energy` 顶部“显示站数”可在 5–10 之间切换，前端按 `/api/network?stations=N` 返回的站点集合渲染表格与指标（频率仍为全网频率），便于演示未来 5–10 站规模的聚变电站网络。
+- **分层 Agent 与两类测试事件**（`/energy` 顶部“分层 Agent · 站控台”面板）：统筹 Agent 下方分列托卡马克/仿星器/场反位形/储能/频率与网架子 Agent；站控台按站切换，展示 `/api/network` 的净出力、负荷、SOC、自动切负荷等，并可直接修改该站聚变装置的 `te/ti/ne`。类型①需求经 `POST /api/energy/request` 生成 A/B/C 三方案（均按装置安全限值截断），批准后经 `PATCH /api/digital-twin/devices/{id}/inputs` 真正调参；类型②异常用自由 JSON 提交到 `POST /api/energy/signal`（`device`/`load`/`line`/`storage` 四块可任选），越过一级阈值主动汇报，越过二级阈值时装置参数回退至安全限值或对该站自动切负荷 30%，并在快照中以 `shed_ratio` 体现。
 - **未挂接装置**：数字孪生允许 `POST /api/digital-twin/devices` 注册新装置，但 `sites.STATIONS` 只映射固定的四台；新装置若未挂接站点，会出现在 `/api/network` 的 `unassigned_devices` 与 `/energy` 表头注记里，不再被静默丢弃（暂不自动分配站点）。
 
 ### 已知限制
@@ -184,7 +185,8 @@ Invoke-RestMethod $device
 - 注入控制：同站同类事件直接替换，活跃事件最多 3 个（超出 409）；`load_surge` 与 `line_limit` 的幅值取同类事件最大值，不做累乘，避免连点把负荷叠成 2.25 倍。
 - 能源侧读取装置出力走数字孪生的阶段感知快照，因此装置保护、停机与全系统演示故障会真实反映为净出力归零；未启动演示时托卡马克净出力为 0，属预期行为。
 - 装置侧动作只出建议：`level ≥ 1` 时 `actions` 记录建议与是否需确认，不调用 `PATCH /inputs`；前端只展示建议，不自动执行。
-- `/api/plan` 是**只读**的三段式方案，刻意没有 `/api/plan/apply`：切负荷与停机仍需人工确认，接口本身不提供执行入口。
+- `/api/plan` 是**只读**的三段式方案，刻意没有 `/api/plan/apply`：切负荷与停机仍需人工确认，接口本身不提供执行入口（类型①的调参走 `/api/energy/request` 人工批准路径；类型②的先斩后奏只自动执行“回退至安全限值 / 本站切负荷 30%”两种预设动作）。
+- 能源侧 Agent 的阈值与方案系数为演示级固定值（偏离 20%/负荷 1.2/降额 20% 为一级；安全限值 `te≤20, ti≤30, ne≤20`、负荷 1.5/降额 50% 为二级）；自动切负荷 30% 计入 `shed_ratio` 直至停演示或清事件；装置物理仿真细化后应改由各堆型自身上报监视指标。
 
 ## 当前目录
 
@@ -202,6 +204,7 @@ backend/energy/frequency.py 单区域摆动方程、惯量、一次调频与储�
 backend/energy/plan.py    三段式处置方案（只读）
 backend/energy/events.py 扰动类型与对电站的倍率影响
 backend/energy/runtime.py 电站运行态、平衡循环、储能档位与快照
+backend/energy/agent.py   能源侧 Agent（分层状态、需求三方案、异常侦测与先斩后奏）
 backend/energy/routes.py 能源侧接口与页面路由
 scripts/demo_selfcheck.py 量化自检：告警时延、储能顶、频率跌落、恢复
 docs/architecture.svg   分层架构图（装置→站→网架→判定→动作→呈现）
@@ -224,7 +227,7 @@ web/static/base.css  首页和 404 的基础样式
 
 ## 后续接入
 
-- **AI Mission**（`/mission`）已上线，聚焦装置层 Agent；与电站节点暂不联动，跨页分层图另行讨论。
-- **能源模块**（`/network`、`/energy`）已完成：电站、储能（30 分钟 / 2 小时双档位）、城市负荷、迭代直流潮流、频率与惯量、扰动注入、三段式方案均已接入，可直接用 `/api/network`、`/api/inject`、`/api/plan` 演示。
+- **AI Mission**（`/mission`）聚焦装置层 Agent；能源中枢 `/energy` 已内置能源侧分层 Agent（统筹 + 装置/储能/网架子 Agent），并通过事件日志与 Mission 演示互相镜像，但两边 Agent 决策逻辑尚未统一。
+- **能源模块**（`/network`、`/energy`）已完成：电站、储能（30 分钟 / 2 小时双档位）、城市负荷、迭代直流潮流、频率与惯量、扰动注入、三段式方案，以及站控台、两类 Agent 测试事件（`/api/energy/request`、`/api/energy/signal`）均已接入。
 - **任务与治理**（`/governance`）仍未接入，归属待定（需项目负责人指派）。该页以后端网络、电站与子系统 Agent 为输入，记录安全校验与人工决定；能源侧可提供 `/api/network`、`/api/inject` 与 `/api/plan` 作为输入。
 - **装置仿真**（`/digital-twin`）由项目负责人后续在后端接入简化物理模型，向电站状态评估和推演提供装置状态与可用出力限制。

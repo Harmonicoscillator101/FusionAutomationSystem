@@ -145,6 +145,13 @@ def get_ready_device(device_id):
     return device
 
 
+RECIRC_RATE_BY_TYPE = {"tokamak": 0.060, "stellarator": 0.050, "frc": 0.070}
+RECIRC_PHASE_FACTOR = {
+    "flat_top": 1.0, "steady": 1.0, "ramp_up": 1.7, "ramp_down": 1.4,
+    "cooldown": 0.5, "complete": 0.0, "idle": 0.35, "protected": 0.0,
+}
+
+
 def snapshot(device, state: DeviceState, now: float):
     volumes = equilibrium_volumes(device["model"])
     external_active = state.external_fault is not None and now < state.external_fault_until
@@ -158,11 +165,13 @@ def snapshot(device, state: DeviceState, now: float):
         "updated_at": state.updated_at,
         "inputs": state.inputs.model_dump(),
     }
+    phase_for_aux = "steady"
     if device["type"] == "tokamak":
         outputs, pulse = state.pulse.observe(now, volumes) if state.pulse else idle_state(state.inputs.fuel, volumes)
         if state.demo_run_id:
             pulse.update(can_start=False, can_stop=False)
         result["pulse"] = pulse
+        phase_for_aux = pulse.get("phase", "idle")
     else:
         outputs = calculate_outputs(state.inputs, volumes)
     if external_active:
@@ -175,6 +184,14 @@ def snapshot(device, state: DeviceState, now: float):
             "station_id": state.external_fault_station,
             "remaining_seconds": round(max(0.0, state.external_fault_until - now), 1),
         }
+    # 装置自报“能量输入接口”：回环/厂用电随堆型与运行阶段变化，能源侧直接消费这个字段
+    recirc_fraction = RECIRC_RATE_BY_TYPE.get(device["type"], 0.050) * RECIRC_PHASE_FACTOR.get(phase_for_aux, 1.0)
+    recirc_fraction = min(max(recirc_fraction, 0.0), 0.5)
+    auxiliary_mw = round(outputs["gross_electric_mwe"] * recirc_fraction, 4)
+    outputs = dict(outputs)
+    outputs["auxiliary_mw"] = auxiliary_mw
+    outputs["net_electric_mwe"] = round(outputs["gross_electric_mwe"] - auxiliary_mw, 4)
+    outputs["recirc_fraction"] = round(recirc_fraction, 4)
     result["outputs"] = outputs
     if state.demo_run_id or external_active:
         result["demo"] = {

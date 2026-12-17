@@ -54,6 +54,7 @@ class StationRuntime:
     last_update: float = 0.0
     storage_power_mw: float = 0.0
     exhausted: bool = False
+    shed_ratio: float = 0.0
 
 
 _lock = threading.Lock()
@@ -66,6 +67,8 @@ _rocof_history: deque = deque(maxlen=400)
 _online_gross: dict[str, float] = {}
 _storage_headroom_mw = 0.0
 _event_log: deque = deque(maxlen=60)
+_auto_shed: dict[str, float] = {}   # “先斩后奏”自动切负荷比例，按站
+_shed_ratio: float = 0.0
 LEVEL_LABELS = {0: "正常", 1: "一级告警", 2: "二级紧急"}
 
 
@@ -198,7 +201,12 @@ def _ensure_runtimes(now: float) -> None:
             )
 
 
-def step(now: float, device_gross_mw: dict[str, float], phases: dict[str, str] | None = None) -> None:
+def step(
+    now: float,
+    device_gross_mw: dict[str, float],
+    phases: dict[str, str] | None = None,
+    device_aux_mw: dict[str, float] | None = None,
+) -> None:
     """推进一次由调用方提供时间戳的能源平衡计算。
 
     ``phases`` 是各装置当前运行阶段（如 flat_top / ramp_up），用于按阶段扣掉
@@ -225,7 +233,10 @@ def step(now: float, device_gross_mw: dict[str, float], phases: dict[str, str] |
             }
             online_gross.update(effective)
             net = station_net_mw(station, effective, phases) * net_factor(_events, now, station.id)
-            rt.aux_mw = station_aux_mw(station, effective, phases)
+            if device_aux_mw is not None:
+                rt.aux_mw = round(sum(device_aux_mw.get(device_id, 0.0) for device_id in station.devices), 4)
+            else:
+                rt.aux_mw = station_aux_mw(station, effective, phases)
             rt.gross_mw = sum(effective.values())
             rt.phase = next((phases[device_id] for device_id in station.devices if phases and device_id in phases), None)
             base = station.city_load_mw
@@ -235,7 +246,9 @@ def step(now: float, device_gross_mw: dict[str, float], phases: dict[str, str] |
                 rt.contracted_load_mw = min(base, rt.contracted_load_mw * 1.005)
             else:
                 rt.contracted_load_mw = max(0.0, rt.contracted_load_mw * 0.998)
+            rt.shed_ratio = _auto_shed.get(station.id, 0.0)
             demand = city_load_mw(rt.contracted_load_mw, elapsed) * load_factor(_events, now, station.id)
+            demand *= 1.0 - rt.shed_ratio
             rt.net_mw = net
             rt.demand_mw = demand
             net_by_station[station.id] = net
@@ -315,7 +328,7 @@ def step(now: float, device_gross_mw: dict[str, float], phases: dict[str, str] |
                         "text": text,
                         "severity": severity,
                     })
-                    notifications.append((text, device_id, station.id))
+                    notifications.append((text, device_id, station.id, new_level))
             if capacity > 0:
                 if metrics["exhausted"]:
                     # 触底后锁存，直到本拍不缺电才解除，避免 0↔1% 的锯齿。
@@ -325,7 +338,12 @@ def step(now: float, device_gross_mw: dict[str, float], phases: dict[str, str] |
                     charge_mw = power * CHARGE_POWER_FRACTION
                     gain = charge_mw * CHARGE_EFFICIENCY * (TICK_SECONDS / 3600.0) / capacity
                     rt.soc = min(1.0, rt.soc + gain)
-    for text, device_id, station_id in notifications:
+    if notifications:
+        # 多站同时升降时只向 Mission 播报最重的一条，其余合并计数，避免一次刷屏 7 条
+        worst = max(notifications, key=lambda item: item[3])
+        text, device_id, station_id, _level = worst
+        if len(notifications) > 1:
+            text = f"{text}（另有 {len(notifications) - 1} 站同步告警）"
         _mirror_to_demo("能源子 Agent", text, device_id, station_id)
 
 
@@ -372,6 +390,7 @@ def snapshot() -> dict:
                     "gross_mw": round(rt.gross_mw, 3),
                     "net_fraction": station.net_fraction,
                     "phase": rt.phase,
+                    "shed_ratio": round(rt.shed_ratio, 3),
                     "demand_mw": round(rt.demand_mw, 3),
                     "shortfall_mw": round(rt.shortfall_mw, 3),
                     "delivered_mw": round(rt.delivered_mw, 3),
@@ -422,6 +441,7 @@ def _tick_once() -> None:
         now,
         {device_id: row["gross_mw"] for device_id, row in measurements.items()},
         {device_id: row["phase"] for device_id, row in measurements.items() if row["phase"]},
+        {device_id: row.get("aux_mw", 0.0) for device_id, row in measurements.items()},
     )
 
 
@@ -441,6 +461,7 @@ def _reset_for_tests() -> None:
         _runtimes.clear()
         _events.clear()
         _event_log.clear()
+        _auto_shed.clear()
         _started = None
         _storage_profile = "demo30"
         _frequency = frequency.FrequencyState()
@@ -540,4 +561,44 @@ def clear_events() -> int:
     with _lock:
         count = len(_events)
         _events.clear()
+        _auto_shed.clear()
         return count
+
+
+def started_at() -> float | None:
+    with _lock:
+        return _started
+
+
+def set_auto_shed(station_id: str, ratio: float) -> float:
+    """“先斩后奏”：为某站设置自动切负荷比例（0–0.5），下一拍生效。"""
+
+    with _lock:
+        ratio = max(0.0, min(0.5, ratio))
+        if ratio <= 0.0:
+            _auto_shed.pop(station_id, None)
+        else:
+            _auto_shed[station_id] = ratio
+        return ratio
+
+
+def auto_shed_state() -> dict[str, float]:
+    with _lock:
+        return dict(_auto_shed)
+
+
+def note_agent_event(text: str, device_id: str | None = None, station_id: str | None = None, severity: str = "info") -> None:
+    """把 Agent 的播报写入能源事件日志并同步到 Mission 时间线。"""
+
+    now = monotonic()
+    with _lock:
+        elapsed = now - (_started if _started is not None else now)
+        _event_log.append({
+            "time_seconds": round(elapsed, 3),
+            "kind": "agent",
+            "station_id": station_id,
+            "device_id": device_id,
+            "text": text,
+            "severity": severity,
+        })
+    _mirror_to_demo("能源统筹 Agent", text, device_id, station_id)

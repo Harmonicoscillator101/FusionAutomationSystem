@@ -158,6 +158,48 @@
             <ul id="event-history"><li class="empty-event">暂无记录</li></ul>
           </section>
 
+          <section class="panel agent-card wide" aria-label="分层 Agent、站控台与两类测试事件">
+            <div class="panel-head">
+              <h2>分层 Agent · 站控台</h2>
+              <span id="agent-utterance">能源统筹 Agent 监视中</span>
+            </div>
+            <div class="agent-layers">
+              <div class="agent-node agent-top" id="agent-top">
+                <span class="agent-role">统筹 · 协调 · 向人类汇报</span>
+                <strong>能源统筹 Agent</strong>
+                <em id="agent-top-status">正常</em>
+              </div>
+              <div class="agent-link" aria-hidden="true"></div>
+              <div class="agent-children" id="agent-children"></div>
+            </div>
+            <div class="console-grid">
+              <div class="console-box">
+                <h3>站控台</h3>
+                <label>电站<select id="console-station"></select></label>
+                <div id="console-detail" class="console-detail">—</div>
+                <div id="console-device-form" class="console-device"></div>
+              </div>
+              <div class="console-box">
+                <h3>决策层需求 → Agent</h3>
+                <label>目标装置<select id="request-device"></select></label>
+                <label>方向<select id="request-dir">
+                  <option value="raise">提升出力</option>
+                  <option value="lower">降低出力</option>
+                </select></label>
+                <label>幅度 %<input id="request-pct" type="number" min="5" max="50" step="5" value="15"></label>
+                <button id="request-submit" type="button">提交需求</button>
+                <div id="request-result" class="agent-report">暂无需求。提交后 Agent 将给出多个方案、推荐项与风险。</div>
+              </div>
+              <div class="console-box">
+                <h3>异常参数（自由 JSON）</h3>
+                <textarea id="signal-json" rows="5" spellcheck="false">{"device":{"id":"stellarator-01","inputs":{"te":22,"ti":26}},"load":{"station":"station-03","multiplier":1.4,"duration_seconds":20}}</textarea>
+                <button id="signal-submit" type="button">提交异常参数</button>
+                <div id="signal-result" class="agent-report">暂无异常上报。</div>
+              </div>
+            </div>
+            <p class="agent-threshold" id="agent-threshold-note">两级阈值：第一级主动汇报并等待确认；第二级（te&gt;20 / ti&gt;30 / ne&gt;20 / 负荷≥1.5 倍 / 线路降额≥50% / 站级二级）Agent 先斩后奏并事后补报。</p>
+          </section>
+
           <section class="panel plan-card" aria-label="三段式处置方案">
             <div class="panel-head">
               <h2>三段式处置方案</h2>
