@@ -1082,6 +1082,8 @@ setInterval(tickClock, 1000);
 let agentData = null;
 let consoleStationId = null;
 let pendingProposal = null;
+let renderedProposalId = null;
+let lastSignalHtml = "";
 let lastSignalReport = null;
 const AGENT_STATUS_LABEL = { normal: "正常", warn: "注意", alert: "告警", busy: "等待批准" };
 const SEV_LABEL = { critical: "二级 · 先斩后奏", warn: "一级 · 等待确认", info: "提示", error: "拒绝" };
@@ -1091,23 +1093,29 @@ function esc(text) {
 }
 
 function renderConsole() {
-  if (!agentData || !lastStations.length) return;
-  if (!consoleStationId || !lastStations.some((s) => s.id === consoleStationId)) {
-    consoleStationId = lastStations.some((s) => s.id === "station-03") ? "station-03" : lastStations[0].id;
+  if (!agentData || !(agentData.stations || []).length) return;
+  const allStations = agentData.stations;
+  if (!consoleStationId || !allStations.some((s) => s.id === consoleStationId)) {
+    consoleStationId = allStations.some((s) => s.id === "station-03") ? "station-03" : allStations[0].id;
   }
   const select = $("console-station");
-  if (!select.options.length) {
-    select.innerHTML = lastStations.map((s) => `<option value="${s.id}">${esc(s.city)}（${s.id}）</option>`).join("");
+  const optionKey = allStations.map((s) => `${s.id}:${s.city}`).join("|");
+  if (select.dataset.key !== optionKey) {
+    select.dataset.key = optionKey;
+    select.innerHTML = allStations.map((s) => `<option value="${s.id}">${esc(s.city)}（${s.id}）</option>`).join("");
   }
   select.value = consoleStationId;
-  const station = lastStations.find((s) => s.id === consoleStationId);
+  const station = allStations.find((s) => s.id === consoleStationId);
   const devices = (agentData.devices || []).filter((d) => d.station_id === station.id);
   const dev = devices[0];
+  const storageText = (station.active_events || []).includes("storage_fault")
+    ? "退出运行"
+    : (station.delivered_mw > 0.005 ? "放电中" : (safeNumber(station.soc) >= 0.999 ? "满电待机" : "回充"));
   $("console-detail").innerHTML = `
     <div>${esc(station.city)} · 等级 ${station.level} · 并网系数 ${fixed(station.net_fraction)}</div>
     <div>净出力 ${fixed(station.net_mw)} MW（毛电 ${fixed(station.gross_mw)} / 厂用 ${fixed(station.aux_mw)}）</div>
     <div>负荷 ${fixed(station.demand_mw)} MW · 缺口 ${fixed(station.shortfall_mw)} MW · 受入 ${fixed(station.import_mw)} MW</div>
-    <div>储能 ${fixed(station.storage_power_mw)} MW · SOC ${(safeNumber(station.soc) * 100).toFixed(1)}% · ${(station.active_events || []).includes("storage_fault") ? "退出运行" : (station.delivered_mw > 0.005 ? "放电中" : "待机/回充")}</div>
+    <div>储能 ${fixed(station.storage_power_mw)} MW · SOC ${(safeNumber(station.soc) * 100).toFixed(1)}% · ${storageText}</div>
     <div>${Number(station.shed_ratio) > 0 ? `已自动切负荷 ${Math.round(Number(station.shed_ratio) * 100)}%（先斩后奏）` : "未触发自动切负荷"}</div>`;
   const form = $("console-device-form");
   if (!dev) {
@@ -1150,6 +1158,7 @@ function renderConsole() {
 function renderProposal(proposal) {
   const box = $("request-result");
   if (!proposal) {
+    renderedProposalId = null;
     if (agentData?.last_result) {
       box.innerHTML = `<div class="sev-ok">${esc(agentData.last_result.message)}</div>`;
     } else {
@@ -1158,12 +1167,13 @@ function renderProposal(proposal) {
     return;
   }
   pendingProposal = proposal;
+  renderedProposalId = proposal.id;
   box.innerHTML = `<div>需求：${esc(proposal.request)}（基线毛电 ${fixed(proposal.baseline.gross_mw)} MW）</div>`
     + proposal.options.map((option) => `
       <div class="opt ${option.recommended ? "recommended" : ""}">
         <b>方案 ${option.id} · ${esc(option.label)}${option.recommended ? " ★ 推荐" : ""}</b>
         <div>参数 → te ${option.changes.te} / ti ${option.changes.ti} / ne ${option.changes.ne}</div>
-        <div>预计毛电 ${fixed(option.predicted_gross_mw)} MW（${option.delta_mw >= 0 ? "+" : ""}${option.delta_mw.toFixed(3)} MW）</div>
+        <div>预计毛电 ${fixed(option.predicted_gross_mw)} MW（${option.delta_mw >= 0 ? "+" : ""}${option.delta_mw.toFixed(3)} MW）${option.not_online ? ` · 装置当前未并网，模型静态估算 ${fixed(option.theoretical_gross_mw)} MW` : ""}</div>
         <div>风险（${esc(option.risk.level)}）：${esc(option.risk.text)}</div>
         <button type="button" data-approve="${option.id}">批准执行${option.recommended ? "" : ""}</button>
       </div>`).join("")
@@ -1179,7 +1189,14 @@ function advisoryHtml(advisory) {
         <div>${esc(f.detail)}</div>
         <div>建议：${esc(f.suggestion)}</div>
       </div>`).join("")
-    + (advisory.autonomous || []).map((a) => `<div class="sev-critical">已执行：${esc(a.action)} — ${esc(a.detail)}</div>`).join("");
+    + (advisory.autonomous || []).map((a) => `<div class="sev-critical">已执行：${esc(a.action)} — ${esc(a.detail)}</div>`).join("")
+    + (advisory.suggested_action
+      ? (advisory.resolution
+        ? `<div class="sev-ok">${esc(advisory.resolution_note || advisory.resolution)}</div>`
+        : `<div class="sev-warn">待人类确认方案：${esc(advisory.suggested_action.label)}</div>
+           <button type="button" data-advisory-approve="${advisory.id}">批准执行</button>
+           <button type="button" data-advisory-dismiss="${advisory.id}">忽略</button>`)
+      : "");
 }
 
 function renderAgent(data) {
@@ -1202,7 +1219,8 @@ function renderAgent(data) {
   }
   renderConsole();
   if (data.pending) {
-    renderProposal(data.pending);
+    pendingProposal = data.pending;
+    if (renderedProposalId !== data.pending.id) renderProposal(data.pending);
   } else if (pendingProposal) {
     pendingProposal = null;
     renderProposal(null);
@@ -1212,7 +1230,11 @@ function renderAgent(data) {
   if (latest && (latest.autonomous || []).some((item) => item.action === "自动切负荷") && !Object.keys(data.auto_shed || {}).length) {
     extra = `<div class="sev-ok">当前无生效中的自动切负荷：异常已到期，负荷已自动恢复。</div>`;
   }
-  $("signal-result").innerHTML = advisoryHtml(latest) + extra;
+  const signalHtml = advisoryHtml(latest) + extra;
+  if (signalHtml !== lastSignalHtml) {
+    lastSignalHtml = signalHtml;
+    $("signal-result").innerHTML = signalHtml;
+  }
 }
 
 async function refreshAgent() {
@@ -1290,6 +1312,25 @@ $("signal-submit").addEventListener("click", async () => {
     refresh();
   } catch (error) {
     $("signal-result").innerHTML = `<div class="sev-critical">提交失败：${esc(error.message)}</div>`;
+  }
+});
+
+$("signal-result").addEventListener("click", async (event) => {
+  const button = event.target.closest("button");
+  if (!button) return;
+  try {
+    if (button.dataset.advisoryApprove) {
+      await request(`/api/energy/advisory/${button.dataset.advisoryApprove}/approve`, { method: "POST" });
+    } else if (button.dataset.advisoryDismiss) {
+      await request(`/api/energy/advisory/${button.dataset.advisoryDismiss}/dismiss`, { method: "POST" });
+    } else {
+      return;
+    }
+    lastSignalReport = null;
+    await refreshAgent();
+    refresh();
+  } catch (error) {
+    $("signal-result").insertAdjacentHTML("beforeend", `<div class="sev-critical">操作失败：${esc(error.message)}</div>`);
   }
 });
 

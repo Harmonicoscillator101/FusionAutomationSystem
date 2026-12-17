@@ -359,3 +359,27 @@ def submit_energy_signal(payload: dict = Body(...)) -> dict:
         raise
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(400, f"异常参数未被接受：{exc}") from exc
+
+
+@router.post("/energy/advisory/{advisory_id}/approve")
+def approve_energy_advisory(advisory_id: str) -> dict:
+    """第一级异常：人类批准 Agent 的方案后执行。"""
+
+    try:
+        return agent.approve_advisory(advisory_id)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/energy/advisory/{advisory_id}/dismiss")
+def dismiss_energy_advisory(advisory_id: str) -> dict:
+    """第一级异常：人类忽略 Agent 的方案，不执行任何动作。"""
+
+    try:
+        return agent.dismiss_advisory(advisory_id)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc

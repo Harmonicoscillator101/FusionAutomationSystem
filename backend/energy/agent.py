@@ -54,6 +54,18 @@ def _fmt_inputs(values: dict) -> str:
     return " / ".join(parts)
 
 
+def _safe_duration(value, default: float = 20.0) -> float:
+    if value is None:
+        value = default
+    try:
+        span = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("duration_seconds 必须是数字") from exc
+    if not 1.0 <= span <= 300.0:
+        raise ValueError("duration_seconds 须在 1–300 之间")
+    return span
+
+
 def _predict_gross(device_id: str, inputs: dict) -> float:
     device = device_metadata(device_id)
     model = PlasmaInputs.model_validate(inputs)
@@ -133,15 +145,21 @@ def create_request(payload: dict) -> dict:
             "ne": round(min(caps["ne"], max(2.0, raw["ne"])), 2),
         }
         clamped = any(changes[key] != round(raw[key], 2) for key in changes)
-        predicted = _predict_gross(device_id, base_inputs | changes)
+        theoretical = _predict_gross(device_id, base_inputs | changes)
+        online = base["gross_mw"] > 0.005
+        predicted = theoretical if online else 0.0
         if clamped:
             rationale = rationale + "；目标幅度触及相对基线的安全包络（+50%），已按包络上限截断"
+        if not online:
+            rationale = rationale + f"；装置当前阶段为 {base['phase']}，未并网出力，即使调参即刻毛电仍为 0 MW（模型静态估算 {theoretical} MW），需先启动装置"
         options.append({
             "id": option_id,
             "label": label,
             "recommended": option_id == "B",
             "changes": changes,
             "predicted_gross_mw": predicted,
+            "theoretical_gross_mw": theoretical,
+            "not_online": not online,
             "delta_mw": round(predicted - base["gross_mw"], 4),
             "risk": {"level": "high" if clamped and option_id == "C" else risk_level, "text": rationale},
         })
@@ -235,6 +253,7 @@ def submit_signal(payload: dict) -> dict:
         raise ValueError("请输入非空的 JSON 对象，例如 {\"device\":{\"id\":\"stellarator-01\",\"inputs\":{\"te\":22}}}")
     findings: list[dict] = []
     autonomous: list[dict] = []
+    suggested: dict | None = None
     applied: dict = {}
     now = time.monotonic()
     shed_seconds: float = 30.0
@@ -315,12 +334,19 @@ def submit_signal(payload: dict) -> dict:
                         "detail": f"{device_id} 自动回退失败，参数仍为 {cleaned}，请立即人工处理。",
                     })
             elif worst_deviation >= 0.2:
+                baseline = {key: before["inputs"][key] for key in ("te", "ti", "ne") if key in before["inputs"]}
+                revert = {key: baseline[key] for key in cleaned if key in baseline and cleaned[key] != baseline[key]}
                 findings.append({
                     "severity": "warn",
                     "title": f"装置 {device_id} 参数异常偏离",
                     "detail": f"{worst_key} 偏离基线 {worst_deviation * 100:.0f}%，毛电 {before['gross_mw']} → {after['gross_mw']} MW，已超出第一阈值。",
-                    "suggestion": f"建议将 {device_id} 的 {worst_key} 回调到基线附近，或批准后按推荐值微调；当前等待人类确认。",
+                    "suggestion": f"方案：将 {device_id} 的 {worst_key} 回调到注入前基线（{_fmt_inputs(revert)}）；等待人类批准后执行。",
                 })
+                if suggested is None:
+                    suggested = {
+                        "type": "revert_device", "device_id": device_id, "changes": revert,
+                        "label": f"批准回退 {device_id} 到注入前基线",
+                    }
             else:
                 findings.append({
                     "severity": "info",
@@ -333,9 +359,9 @@ def submit_signal(payload: dict) -> dict:
         station_id = str(load_block.get("station") or payload.get("station") or "")
         try:
             multiplier = float(load_block.get("multiplier", 1.0))
-            duration = float(load_block.get("duration_seconds", 20))
         except (TypeError, ValueError) as exc:
-            raise ValueError("load 需要 multiplier 与可选 duration_seconds") from exc
+            raise ValueError("load.multiplier 必须是数字") from exc
+        duration = _safe_duration(load_block.get("duration_seconds"), 20.0)
         station = station_by_id(station_id)
         shed_seconds = duration
         magnitude = min(0.95, max(0.05, multiplier - 1.0)) if multiplier > 1.0 else None
@@ -366,8 +392,14 @@ def submit_signal(payload: dict) -> dict:
                         "severity": "warn",
                         "title": f"{station.city} 城市负荷异常上升 {multiplier:g} 倍",
                         "detail": f"超过第一阈值（≥1.2），持续 {duration:g} 秒，预计出现缺口。",
-                        "suggestion": f"建议对 {station.city} 切负荷 10–30%，或调用储能顶缺口；等待人类确认。",
+                        "suggestion": f"方案：对 {station.city} 切负荷 20%（持续 {duration:g} 秒），或调用储能顶缺口；等待人类批准后执行。",
                     })
+                    if suggested is None:
+                        suggested = {
+                            "type": "auto_shed", "station_id": station_id, "ratio": 0.20,
+                            "duration_seconds": duration,
+                            "label": f"批准对 {station.city} 切负荷 20%",
+                        }
                 else:
                     findings.append({"severity": "info", "title": f"{station.city} 负荷小幅上升 {multiplier:g} 倍", "detail": "未越过阈值。", "suggestion": "继续观察。"})
     line_block = payload.get("line")
@@ -375,44 +407,58 @@ def submit_signal(payload: dict) -> dict:
         station_id = str(line_block.get("station") or payload.get("station") or "")
         try:
             derate = float(line_block.get("derate", line_block.get("magnitude", 0.2)))
-            duration = float(line_block.get("duration_seconds", 20))
         except (TypeError, ValueError) as exc:
-            raise ValueError("line 需要 derate（0.05–0.95）与可选 duration_seconds") from exc
+            raise ValueError("line.derate 必须是数字") from exc
+        duration = _safe_duration(line_block.get("duration_seconds"), 20.0)
         station = station_by_id(station_id)
         if not 0.05 <= derate <= 0.95:
             raise ValueError("line.derate 须在 0.05–0.95 之间")
         event = InjectedEvent(uuid4().hex, "line_limit", station_id, None, now, duration, derate)
-        shed_seconds = duration
-        runtime.upsert(event)
-        applied["line"] = {"station": station_id, "derate": derate, "duration_seconds": duration}
-        if derate >= 0.5:
-            findings.append({
-                "severity": "critical", "title": f"{station.city} 线路出力被限制 {derate * 100:.0f}%",
-                "detail": "线路降额达到第二阈值（≥50%），该站出力可能被大幅削减。",
-                "suggestion": f"建议立即对 {station.city} 切负荷 {int(AUTO_SHED_RATIO * 100)}% 并隔离受阻通道。",
-            })
-            ratio = runtime.set_auto_shed(station_id, AUTO_SHED_RATIO, shed_seconds)
-            autonomous.append({"action": "自动切负荷", "detail": f"已先斩后奏：{station.city} 自动切负荷 {int(ratio * 100)}%，{shed_seconds:g} 秒后随异常结束自动恢复负荷，事后补报。"})
-        elif derate >= 0.2:
-            findings.append({
-                "severity": "warn", "title": f"{station.city} 线路出力受限 {derate * 100:.0f}%",
-                "detail": "超过第一阈值（≥20%），可能影响该站外送。",
-                "suggestion": "建议降低该站出力或调整潮流，等待人类确认。",
-            })
+        try:
+            runtime.upsert(event)
+        except ValueError as exc:
+            findings.append({"severity": "warn", "title": "线路事件被拒绝", "detail": str(exc), "suggestion": "等待现有事件结束后重试。"})
         else:
-            findings.append({"severity": "info", "title": f"{station.city} 线路小幅降额 {derate * 100:.0f}%", "detail": "未越过阈值。", "suggestion": "继续观察。"})
+            shed_seconds = duration
+            applied["line"] = {"station": station_id, "derate": derate, "duration_seconds": duration}
+            if derate >= 0.5:
+                findings.append({
+                    "severity": "critical", "title": f"{station.city} 线路出力被限制 {derate * 100:.0f}%",
+                    "detail": "线路降额达到第二阈值（≥50%），该站出力可能被大幅削减。",
+                    "suggestion": f"建议立即对 {station.city} 切负荷 {int(AUTO_SHED_RATIO * 100)}% 并隔离受阻通道。",
+                })
+                ratio = runtime.set_auto_shed(station_id, AUTO_SHED_RATIO, shed_seconds)
+                autonomous.append({"action": "自动切负荷", "detail": f"已先斩后奏：{station.city} 自动切负荷 {int(ratio * 100)}%，{shed_seconds:g} 秒后随异常结束自动恢复负荷，事后补报。"})
+            elif derate >= 0.2:
+                findings.append({
+                    "severity": "warn", "title": f"{station.city} 线路出力受限 {derate * 100:.0f}%",
+                    "detail": "超过第一阈值（≥20%），可能影响该站外送。",
+                    "suggestion": f"方案：对 {station.city} 切负荷 15%（持续 {duration:g} 秒）或降低该站出力；等待人类批准后执行。",
+                })
+                if suggested is None:
+                    suggested = {
+                        "type": "auto_shed", "station_id": station_id, "ratio": 0.15,
+                        "duration_seconds": duration,
+                        "label": f"批准对 {station.city} 切负荷 15%",
+                    }
+            else:
+                findings.append({"severity": "info", "title": f"{station.city} 线路小幅降额 {derate * 100:.0f}%", "detail": "未越过阈值。", "suggestion": "继续观察。"})
     storage_block = payload.get("storage")
     if isinstance(storage_block, dict):
         station_id = str(storage_block.get("station") or payload.get("station") or "")
-        duration = float(storage_block.get("duration_seconds", 20))
+        duration = _safe_duration(storage_block.get("duration_seconds"), 20.0)
         station = station_by_id(station_id)
-        runtime.upsert(InjectedEvent(uuid4().hex, "storage_fault", station_id, None, now, duration, 0.5))
-        applied["storage"] = {"station": station_id, "duration_seconds": duration}
-        findings.append({
-            "severity": "warn", "title": f"{station.city} 储能退出运行",
-            "detail": "储能不可用，缺口只能由上级电网与相邻站支援。",
-            "suggestion": "建议密切监视该站缺口，必要时切负荷；等待人类确认。",
-        })
+        try:
+            runtime.upsert(InjectedEvent(uuid4().hex, "storage_fault", station_id, None, now, duration, 0.5))
+        except ValueError as exc:
+            findings.append({"severity": "warn", "title": "储能事件被拒绝", "detail": str(exc), "suggestion": "等待现有事件结束后重试。"})
+        else:
+            applied["storage"] = {"station": station_id, "duration_seconds": duration}
+            findings.append({
+                "severity": "warn", "title": f"{station.city} 储能退出运行",
+                "detail": "储能不可用，缺口只能由上级电网与相邻站支援。",
+                "suggestion": f"建议密切监视该站缺口（{duration:g} 秒内），必要时由人类批准切负荷；当前等待确认。",
+            })
     if not applied and not findings:
         raise ValueError("未识别的字段；支持 device / load / line / storage")
 
@@ -436,10 +482,18 @@ def submit_signal(payload: dict) -> dict:
             findings.append({
                 "severity": "warn", "title": f"{row['city']} 站级升到一级告警",
                 "detail": f"缺口 {row['shortfall_mw']:.2f} MW，SOC {row['soc'] * 100:.0f}%。",
-                "suggestion": "建议上报主管并准备储能/切负荷预案，等待人类确认。",
+                "suggestion": f"方案：对 {row['city']} 切负荷 15%（持续 {shed_seconds:g} 秒）并启用储能顶缺口；等待人类批准后执行。",
             })
+            if suggested is None and station_id not in runtime.auto_shed_state():
+                suggested = {
+                    "type": "auto_shed", "station_id": station_id, "ratio": 0.15,
+                    "duration_seconds": shed_seconds,
+                    "label": f"批准对 {row['city']} 切负荷 15%",
+                }
     has_critical = any(item["severity"] == "critical" for item in findings)
     threshold = "second" if has_critical else "first" if any(item["severity"] == "warn" for item in findings) else "none"
+    if has_critical:
+        suggested = None  # 二级阈值已经先斩后奏，不再重复征求批准
     title = next((item["title"] for item in findings if item["severity"] == "critical"), None) or next((item["title"] for item in findings if item["severity"] == "warn"), None) or "参数变化未越过阈值"
     advisory = {
         "id": uuid4().hex,
@@ -451,6 +505,9 @@ def submit_signal(payload: dict) -> dict:
         "applied": applied,
         "threshold": threshold,
         "headline": title,
+        "suggested_action": suggested,
+        "resolution": None,
+        "resolution_note": "",
         "message": ("检测到异常参数，Agent 主动汇报：" if threshold != "none" else "检测到参数变化：") + title,
     }
     with _lock:
@@ -462,6 +519,58 @@ def submit_signal(payload: dict) -> dict:
     for item in autonomous:
         runtime.note_agent_event(item["detail"], device_id=device_id, station_id=station_id, severity="alarm")
     return advisory
+
+
+def approve_advisory(advisory_id: str) -> dict:
+    """第一级异常：人类批准 Agent 给出的方案后真正执行。"""
+
+    with _lock:
+        item = next((row for row in _advisories if row["id"] == advisory_id), None)
+        if item is None:
+            raise KeyError("没有对应的异常上报")
+        if item.get("resolution"):
+            raise ValueError("该异常方案已经处理过")
+        action = dict(item.get("suggested_action") or {})
+    if not action:
+        raise ValueError("该异常没有等待批准的可执行方案")
+    if action["type"] == "revert_device":
+        before = _read_device(action["device_id"])["gross_mw"]
+        snapshot = patch_device_inputs(action["device_id"], action["changes"])
+        after = round(snapshot["outputs"]["gross_electric_mwe"], 4)
+        message = (
+            f"已按人类批准回退 {action['device_id']} 参数（{_fmt_inputs(action['changes'])}），"
+            f"毛电 {before} → {after} MW。"
+        )
+    elif action["type"] == "auto_shed":
+        city = station_by_id(action["station_id"]).city
+        ratio = runtime.set_auto_shed(action["station_id"], action["ratio"], action["duration_seconds"])
+        message = (
+            f"已按人类批准对 {city} 切负荷 {int(ratio * 100)}%，"
+            f"{action['duration_seconds']:g} 秒后自动恢复负荷。"
+        )
+    else:
+        raise ValueError(f"未知方案类型 {action['type']}")
+    with _lock:
+        item["resolution"] = "approved"
+        item["resolution_note"] = message
+        result = dict(item)
+    runtime.note_agent_event(message, severity="ok")
+    return {"status": "approved", "message": message, "advisory": result}
+
+
+def dismiss_advisory(advisory_id: str) -> dict:
+    """第一级异常：人类选择不执行 Agent 方案。"""
+
+    with _lock:
+        item = next((row for row in _advisories if row["id"] == advisory_id), None)
+        if item is None:
+            raise KeyError("没有对应的异常上报")
+        if item.get("resolution"):
+            raise ValueError("该异常方案已经处理过")
+        item["resolution"] = "dismissed"
+        item["resolution_note"] = "人类已忽略该方案，未执行任何动作。"
+        result = dict(item)
+    return {"status": "dismissed", "message": result["resolution_note"], "advisory": result}
 
 
 # —— 分层 Agent 状态 ——
@@ -540,6 +649,7 @@ def agent_state() -> dict:
         "last_result": last_result,
         "advisories": advisories,
         "auto_shed": runtime.auto_shed_state(),
+        "stations": stations,
         "devices": devices,
         "agents": {
             "coordinator": {
