@@ -10,6 +10,13 @@ from dataclasses import dataclass
 from .sites import station_by_id
 
 EVENT_KINDS = ("device_trip", "storage_fault", "line_limit", "load_surge", "fuel_interrupt")
+EVENT_LABELS = {
+    "device_trip": "装置跳机",
+    "storage_fault": "储能故障",
+    "line_limit": "线路受限",
+    "load_surge": "城市负荷突增",
+    "fuel_interrupt": "燃料供应中断",
+}
 DEFAULT_MAGNITUDE = {"device_trip": 0.8, "storage_fault": 0.8, "line_limit": 0.5, "load_surge": 0.4, "fuel_interrupt": 0.8}
 
 

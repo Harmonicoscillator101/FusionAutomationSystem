@@ -38,6 +38,7 @@ let lastStations = [];
 let networkLevel = 0;
 let sortDir = 0;          /* 0 不排序 / 1 缺口降序 / -1 升序 */
 let onlyAlarm = false;
+let stationCount = 10;    /* 5–10 站切换：只影响页面展示的站点集合，不改变全网计算 */
 let soundOn = false;
 let chartFrame = 0;
 let canvasSize = { w: 0, h: 0, ratio: 0 };
@@ -759,24 +760,59 @@ function renderEvents(stations) {
   });
 }
 
+function updateIntegrationUI(payload, balance) {
+  const chip = $("station-chip");
+  if (chip) chip.textContent = `${stationCount} 站 · 4 装置`;
+  const demoInfo = balance.demo || {};
+  const demoChip = $("demo-chip");
+  if (demoChip) {
+    demoChip.textContent = demoInfo.active
+      ? `系统演示 · 运行中 ${Math.round(Number(demoInfo.elapsed_seconds) || 0)} s`
+      : "系统演示 · 未启动";
+    demoChip.classList.toggle("is-live", Boolean(demoInfo.active));
+  }
+  const note = $("table-note");
+  if (note) {
+    const unassigned = payload.unassigned_devices || [];
+    const suffix = stationCount < 10 ? `（指标按所选站重算，频率仍为全网）` : "";
+    note.textContent = `${stationCount} / 10 个电站${suffix} · MW`
+      + (unassigned.length ? ` · 未挂接站点的装置 ${unassigned.map((item) => item.id).join("、")}` : "");
+  }
+  const rail = $("rail-stations");
+  if (rail) rail.textContent = String(stationCount);
+}
+
 async function refresh() {
   if (document.hidden) return;
   try {
-    const payload = await request("/api/network");
+    const payload = await request(`/api/network?stations=${stationCount}`);
     lastPayload = payload;
     const balance = payload.balance;
-    const deliveredTotal = balance.stations.reduce((sum, item) => sum + safeNumber(item.delivered_mw), 0);
-    balance.totals.delivered_mw = deliveredTotal;
     setupStations(balance.stations);
-    lastStations = balance.stations;
-    renderStatus(balance.totals);
+    const visibleIds = new Set((payload.network?.stations || []).map((item) => item.id));
+    const stations = visibleIds.size ? balance.stations.filter((item) => visibleIds.has(item.id)) : balance.stations;
+    const deliveredTotal = stations.reduce((sum, item) => sum + safeNumber(item.delivered_mw), 0);
+    const totals = {
+      ...balance.totals,
+      shortfall_mw: stations.reduce((sum, item) => sum + safeNumber(item.shortfall_mw), 0),
+      demand_mw: stations.reduce((sum, item) => sum + safeNumber(item.demand_mw), 0),
+      net_mw: stations.reduce((sum, item) => sum + safeNumber(item.net_mw), 0),
+      aux_mw: stations.reduce((sum, item) => sum + safeNumber(item.aux_mw), 0),
+      max_level: Math.max(...stations.map((item) => Number(item.level) || 0), Number(balance.frequency?.level) || 0),
+      station_count: stations.length,
+      active_event_count: stations.reduce((sum, item) => sum + (item.active_events || []).length, 0),
+      delivered_mw: deliveredTotal,
+    };
+    lastStations = stations;
+    renderStatus(totals);
     renderFrequency(balance.frequency);
     if (balance.storage_profile) applyStorageLabel(balance.storage_profile);
-    renderStations(balance.stations);
-    renderDrill(balance.stations);
-    trackLevels(balance.stations);
-    const minSoc = Math.min(...balance.stations.map((item) => safeNumber(item.soc)));
-    history.push(safeNumber(balance.totals.shortfall_mw));
+    renderStations(stations);
+    renderDrill(stations);
+    trackLevels(stations);
+    updateIntegrationUI(payload, balance);
+    const minSoc = Math.min(...stations.map((item) => safeNumber(item.soc)));
+    history.push(safeNumber(totals.shortfall_mw));
     dischargeHistory.push(safeNumber(deliveredTotal));
     socHistory.push(minSoc);
     freqHistory.push(safeNumber(balance.frequency?.hz ?? 50));
@@ -798,6 +834,10 @@ async function refresh() {
 }
 
 /* —— 交互 —— */
+$("station-count").addEventListener("change", (event) => {
+  stationCount = Math.max(5, Math.min(10, Number(event.target.value) || 10));
+  refresh();
+});
 $("inject-kind").addEventListener("change", updateDevices);
 $("inject-station").addEventListener("change", updateDevices);
 $("inject-magnitude").addEventListener("input", () => {

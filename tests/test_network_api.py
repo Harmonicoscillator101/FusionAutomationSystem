@@ -8,7 +8,8 @@ from backend.main import app
 class NetworkApiTest(unittest.TestCase):
     def test_payload_shape(self) -> None:
         payload = build_network_payload(5, {"tokamak-01": 100.0})
-        self.assertEqual(set(payload), {"query", "devices", "network", "totals", "updated_at"})
+        self.assertEqual(set(payload), {"query", "devices", "unassigned_devices", "network", "totals", "updated_at"})
+        self.assertEqual(payload["unassigned_devices"], [])
         self.assertEqual(payload["totals"], payload["network"]["totals"])
 
     def test_payload_station_count(self) -> None:

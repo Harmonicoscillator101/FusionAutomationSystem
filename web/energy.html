@@ -27,7 +27,7 @@
         <div class="live"><i></i><span>TELEMETRY</span></div>
         <dl>
           <dt>刷新</dt><dd>500 ms</dd>
-          <dt>站点</dt><dd>10</dd>
+          <dt>站点</dt><dd id="rail-stations">10</dd>
           <dt>时钟</dt><dd><span id="rail-clock">--:--:--</span><button id="clock-toggle" class="clock-btn" type="button" aria-pressed="false">演示</button></dd>
           <dt>链路</dt><dd id="rail-link">连接中</dd>
         </dl>
@@ -49,7 +49,14 @@
             <p>实时观察电站供需、储能状态与受控故障演练。</p>
           </div>
           <div class="headline-actions">
-            <span class="chip">10 站 · 4 装置</span>
+            <span class="chip" id="station-chip">10 站 · 4 装置</span>
+            <label class="chip chip-select">显示站数
+              <select id="station-count" aria-label="显示电站数量（5–10）">
+                <option value="5">5</option><option value="6">6</option><option value="7">7</option>
+                <option value="8">8</option><option value="9">9</option><option value="10" selected>10</option>
+              </select>
+            </label>
+            <a class="chip chip-link" id="demo-chip" href="/" title="跳转到总览页启动 / 结束全系统演示">系统演示 · 未启动</a>
             <span class="chip">tick 0.5 s</span>
             <button id="storage-toggle" class="ghost-btn" type="button" title="切换储能时长档位：30 分钟演示档 / 2 小时工程档">储能 · 30 分钟</button>
           </div>

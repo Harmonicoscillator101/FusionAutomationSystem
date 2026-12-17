@@ -20,7 +20,7 @@ from .balance import (
     classify_level,
     dispatch_metrics,
 )
-from .events import InjectedEvent, generation_factor, load_factor, net_factor, storage_available
+from .events import EVENT_LABELS, InjectedEvent, generation_factor, load_factor, net_factor, storage_available
 from . import frequency, grid
 from .sites import STATIONS, station_aux_mw, station_net_mw
 
@@ -65,6 +65,72 @@ _frequency = frequency.FrequencyState()
 _rocof_history: deque = deque(maxlen=400)
 _online_gross: dict[str, float] = {}
 _storage_headroom_mw = 0.0
+_event_log: deque = deque(maxlen=60)
+LEVEL_LABELS = {0: "正常", 1: "一级告警", 2: "二级紧急"}
+
+
+def _demo_info() -> dict:
+    """读取全系统演示会话状态（只读；演示模块不可用时返回未启动）。"""
+
+    try:
+        from .. import demo
+
+        run = demo.run
+    except Exception:
+        return {"run_id": None, "active": False, "elapsed_seconds": None}
+    if run is None:
+        return {"run_id": None, "active": False, "elapsed_seconds": None}
+    return {
+        "run_id": run.id,
+        "active": bool(run.active),
+        "elapsed_seconds": round(max(0.0, monotonic() - run.started), 1) if run.active else None,
+    }
+
+
+def _mirror_to_demo(actor: str, text: str, device_id: str | None, station_id: str | None) -> None:
+    """把能源侧事件写入当前活跃的全系统演示事件流，供 /mission 时间线展示。
+
+    不在能源锁内调用：这里要拿数字孪生的 ``state_lock``，避免与 ``demo.stop_demo``
+    （先拿 ``state_lock`` 再清能源事件）形成锁序反转。
+    """
+
+    try:
+        from .. import demo
+        from ..digital_twin import (
+            current_state, device_metadata, state_lock, telemetry_device, utc_timestamp,
+        )
+    except Exception:
+        return
+    run = demo.run
+    if run is None or not run.active:
+        return
+    now = monotonic()
+    with state_lock:
+        if run is None or not run.active:
+            return
+        frame = None
+        if device_id:
+            try:
+                device = device_metadata(device_id)
+                frame = telemetry_device(device, current_state(device), now, utc_timestamp())
+            except Exception:
+                frame = None
+        snapshot = None
+        if frame:
+            snapshot = {
+                "phase": frame["phase"],
+                "revision": frame["revision"],
+                "actual_inputs": frame["actual_inputs"],
+                "gross_electric_mwe": frame["outputs"]["gross_electric_mwe"],
+                "restart_locked": frame.get("demo", {}).get("fault", False),
+            }
+        run.events.append({
+            "time_seconds": round(max(0.0, now - run.started), 3),
+            "actor": actor,
+            "event": text,
+            "device_id": device_id,
+            "snapshot": snapshot,
+        })
 
 
 def _profile_payload() -> dict:
@@ -191,6 +257,7 @@ def step(now: float, device_gross_mw: dict[str, float], phases: dict[str, str] |
             _rocof_history.append(_frequency.rocof_hz_s)
 
         settled = grid.settle(grid.injections_from(net_by_station, demand_by_station))
+        notifications: list[tuple[str, str | None, str]] = []
         for station in STATIONS:
             rt = _runtimes[station.id]
             available = rt.net_mw + settled["stations"][station.id]["import_mw"]
@@ -208,6 +275,7 @@ def step(now: float, device_gross_mw: dict[str, float], phases: dict[str, str] |
             verdict = classify_level(
                 metrics["shortfall_mw"], demand, metrics["soc"], rt.dwell_seconds
             )
+            previous_level = rt.level
             if verdict["level"] != rt.level:
                 rt.events.append(
                     {
@@ -222,6 +290,32 @@ def step(now: float, device_gross_mw: dict[str, float], phases: dict[str, str] |
             rt.soc = metrics["soc"]
             rt.last_update = now
             rt.actions = autonomous_actions(verdict["level"], metrics["gap_mw"], station.city)
+            if verdict["level"] != previous_level and not first_step:
+                new_level = verdict["level"]
+                if new_level > 0 and new_level > previous_level:
+                    action = rt.actions[0]["note"] if rt.actions else ""
+                    text = (
+                        f"{station.city} 站级告警升至{LEVEL_LABELS.get(new_level, new_level)}："
+                        f"缺口 {metrics['shortfall_mw']:.2f} MW"
+                        + (f"，建议{action}" if action else "")
+                    )
+                    severity = "alarm" if new_level == 2 else "warn"
+                elif new_level == 0 and previous_level > 0:
+                    text = f"{station.city} 缺口消失，站级告警回落至正常"
+                    severity = "ok"
+                else:
+                    text = None
+                if text:
+                    device_id = station.devices[0] if station.devices else None
+                    _event_log.append({
+                        "time_seconds": round(elapsed, 3),
+                        "kind": "level_change",
+                        "station_id": station.id,
+                        "device_id": device_id,
+                        "text": text,
+                        "severity": severity,
+                    })
+                    notifications.append((text, device_id, station.id))
             if capacity > 0:
                 if metrics["exhausted"]:
                     # 触底后锁存，直到本拍不缺电才解除，避免 0↔1% 的锯齿。
@@ -231,6 +325,8 @@ def step(now: float, device_gross_mw: dict[str, float], phases: dict[str, str] |
                     charge_mw = power * CHARGE_POWER_FRACTION
                     gain = charge_mw * CHARGE_EFFICIENCY * (TICK_SECONDS / 3600.0) / capacity
                     rt.soc = min(1.0, rt.soc + gain)
+    for text, device_id, station_id in notifications:
+        _mirror_to_demo("能源子 Agent", text, device_id, station_id)
 
 
 def snapshot() -> dict:
@@ -241,6 +337,7 @@ def snapshot() -> dict:
             return {
                 "tick_seconds": TICK_SECONDS,
                 "stations": [],
+                "demo": _demo_info(),
                 "totals": {
                     "shortfall_mw": 0.0,
                     "demand_mw": 0.0,
@@ -289,6 +386,7 @@ def snapshot() -> dict:
         return {
             "tick_seconds": TICK_SECONDS,
             "stations": stations,
+            "demo": _demo_info(),
             "frequency": freq,
             "storage_profile": {
                 "profile": _storage_profile,
@@ -342,6 +440,7 @@ def _reset_for_tests() -> None:
     with _lock:
         _runtimes.clear()
         _events.clear()
+        _event_log.clear()
         _started = None
         _storage_profile = "demo30"
         _frequency = frequency.FrequencyState()
@@ -350,11 +449,52 @@ def _reset_for_tests() -> None:
         _storage_headroom_mw = 0.0
 
 
+def _record_injection(event: InjectedEvent, now: float) -> str:
+    """在能源事件日志里记一笔注入，并把同样的话同步给全系统演示时间线。"""
+
+    with _lock:
+        elapsed = now - (_started if _started is not None else now)
+        text = f"注入 {EVENT_LABELS.get(event.kind, event.kind)} · {event.station_id}"
+        try:
+            from .sites import station_by_id
+
+            text = f"注入 {EVENT_LABELS.get(event.kind, event.kind)} · {station_by_id(event.station_id).city}"
+        except KeyError:
+            pass
+        if event.kind == "device_trip" and event.device_id:
+            text += f"（{event.device_id}）"
+        text += f"，持续 {event.duration_seconds:g} 秒"
+        _event_log.append({
+            "time_seconds": round(elapsed, 3),
+            "kind": event.kind,
+            "station_id": event.station_id,
+            "device_id": event.device_id,
+            "text": text,
+            "severity": "inject",
+        })
+    if event.kind == "device_trip" and event.device_id:
+        # 让装置侧（数字孪生 / AI Mission）同步进入外部故障态，而不是只有能源页单方面归零
+        try:
+            from ..digital_twin import set_external_fault
+
+            set_external_fault(
+                event.device_id,
+                reason="energy:device_trip",
+                until=now + event.duration_seconds,
+                station_id=event.station_id,
+            )
+        except Exception:
+            pass
+    _mirror_to_demo("能源子 Agent", text, event.device_id, event.station_id)
+    return text
+
+
 def inject(event: InjectedEvent) -> None:
     """加入一个扰动；过期清理由下一次 step 负责。"""
 
     with _lock:
         _events.append(event)
+    _record_injection(event, monotonic())
 
 
 MAX_ACTIVE_EVENTS = 3
@@ -375,7 +515,9 @@ def upsert(event: InjectedEvent) -> str:
         if len(kept) >= MAX_ACTIVE_EVENTS:
             raise ValueError(f"同时最多 {MAX_ACTIVE_EVENTS} 个活跃扰动，请等待现有事件结束")
         _events[:] = kept + [event]
-        return "replaced" if replaced else "added"
+        outcome = "replaced" if replaced else "added"
+    _record_injection(event, now)
+    return outcome
 
 
 def active_events(now: float) -> list[InjectedEvent]:
@@ -383,3 +525,19 @@ def active_events(now: float) -> list[InjectedEvent]:
 
     with _lock:
         return [event for event in _events if not event.expired(now)]
+
+
+def recent_events(limit: int = 20) -> list[dict]:
+    """返回能源侧最近事件（注入与站级告警变化），按时间先后。"""
+
+    with _lock:
+        return [dict(item) for item in list(_event_log)[-limit:]]
+
+
+def clear_events() -> int:
+    """撤销当前全部注入扰动，返回被清掉的事件数（全系统演示停止时调用）。"""
+
+    with _lock:
+        count = len(_events)
+        _events.clear()
+        return count

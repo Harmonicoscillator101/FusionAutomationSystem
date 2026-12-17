@@ -10,8 +10,8 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from .digital_twin import (
-    DEVICES, SAMPLE_INTERVAL_SECONDS, DeviceState, current_state, device_metadata, state_lock,
-    telemetry_device, utc_timestamp,
+    DEVICES, SAMPLE_INTERVAL_SECONDS, DeviceState, clear_external_faults_locked, current_state,
+    device_metadata, state_lock, telemetry_device, utc_timestamp,
 )
 from .plasma import calculate_outputs, equilibrium_volumes
 from .tokamak_pulse import TokamakPulse
@@ -68,12 +68,32 @@ def attached_devices():
     return [(device, current_state(device)) for device in devices]
 
 
+def energy_net_mw(gross: float) -> tuple[float, str]:
+    """净出力优先取能源侧十站并网净出力，取不到时退回旧的 0.90 估算。
+
+    能源侧已经扣掉装置回环功率与各站输配折算，首页若继续用“毛电 × 0.9”
+    会与 /energy 的数字对不上（同一时刻两页两个净出力）。
+    """
+
+    try:
+        from .energy import runtime as energy_runtime
+
+        balance = energy_runtime.snapshot()
+        stations = balance.get("stations") or []
+        if stations:
+            return round(sum(item["net_mw"] for item in stations), 3), "energy"
+    except Exception:  # 能源侧尚未初始化或不可用时保持旧行为，不能拖垮首页
+        pass
+    return STATION_NET_FRACTION * gross, "estimate"
+
+
 def preset_demand(devices):
     gross = sum(
         calculate_outputs(state.inputs, equilibrium_volumes(device["model"]))["gross_electric_mwe"]
         for device, state in devices
     )
-    return STATION_NET_FRACTION * gross * PRESET_DEMAND_FRACTION
+    net, _ = energy_net_mw(gross)
+    return net * PRESET_DEMAND_FRACTION
 
 
 def demand_value(settings: DemandSettings | None, devices):
@@ -147,7 +167,7 @@ def frame_at(session: DemoRun, now: float, readings=None):
 
     demand = session.demand_mw if session.active else 0.0
     gross = sum(device["gross_mwe"] for device in readings)
-    net = STATION_NET_FRACTION * gross
+    net, basis = energy_net_mw(gross)
     gap = max(0.0, demand - net)
     elapsed = session.sampled_at - session.started
     if session.active:
@@ -162,6 +182,7 @@ def frame_at(session: DemoRun, now: float, readings=None):
         "time_basis": "demo_seconds", "devices": readings,
         "grid": {
             "demand_mw": demand, "gross_mwe": gross, "generation_mw": net,
+            "net_basis": basis,
             "demand_mode": session.demand_mode,
             "shortfall_mw": gap,
             "history": list(session.history),
@@ -222,7 +243,8 @@ def set_demand(run_id: str, settings: DemandSettings):
         readings = collect(session, now)
         if settings.demand_mw is None:
             gross = sum(device["gross_mwe"] for device in readings)
-            session.demand_mw = STATION_NET_FRACTION * gross * PRESET_DEMAND_FRACTION
+            net, _ = energy_net_mw(gross)
+            session.demand_mw = net * PRESET_DEMAND_FRACTION
             session.demand_mode = "preset"
         else:
             session.demand_mw = settings.demand_mw
@@ -268,6 +290,14 @@ def stop_demo(run_id: str):
             state.demo_cycle = 0
             state.demo_fault = False
             state.record_change()
+        # 全系统演示结束：能源侧的注入扰动与装置外部故障一并撤销，避免演示停止后仍有事件在跑
+        try:
+            from .energy import runtime as energy_runtime
+
+            energy_runtime.clear_events()
+        except Exception:
+            pass
+        clear_external_faults_locked()
         session.log(now, "系统", "结束本次演示，断开虚拟并网。")
         frame_at(session, now)
         return standby_summary()

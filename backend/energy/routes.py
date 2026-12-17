@@ -106,9 +106,20 @@ def build_network_payload(
         for device_id in DEVICES
         if device_id in device_gross_mw
     ]
+    assigned = {device_id for station in STATIONS for device_id in station.devices}
+    unassigned = [
+        {
+            "id": device_id,
+            "gross_mw": round(device_gross_mw[device_id], 3),
+            "phase": (phases or {}).get(device_id),
+        }
+        for device_id in DEVICES
+        if device_id in device_gross_mw and device_id not in assigned
+    ]
     return {
         "query": {"stations": count, "available": len(STATIONS)},
         "devices": devices,
+        "unassigned_devices": unassigned,
         "network": network,
         "totals": network["totals"],
         "updated_at": utc_timestamp(),
@@ -246,6 +257,18 @@ def inject_event(request: InjectRequest) -> dict:
 def injected_events() -> dict:
     now = monotonic()
     return {"events": summarize(runtime.active_events(now), now)}
+
+
+@router.get("/energy/events")
+def energy_events(limit: int = Query(20, ge=1, le=60)) -> dict:
+    """能源侧最近事件（注入 + 站级告警升降），供其他页面/Mission 或外部脚本读取。"""
+
+    now = monotonic()
+    return {
+        "events": runtime.recent_events(limit),
+        "active": summarize(runtime.active_events(now), now),
+        "demo": runtime.snapshot().get("demo"),
+    }
 
 
 class StorageProfileRequest(BaseModel):

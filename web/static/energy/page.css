@@ -5,6 +5,15 @@
   padding: .28rem .6rem; border: 1px solid var(--line); background: rgba(127, 227, 207, .06);
   color: var(--muted); font-family: var(--mono); font-size: .66rem; letter-spacing: .1em;
 }
+.chip-select { display: inline-flex; align-items: center; gap: .35rem; }
+.chip-select select {
+  background: transparent; border: 0; color: var(--cyan); font: inherit; letter-spacing: .06em;
+  outline: none; cursor: pointer;
+}
+.chip-select select option { background: #0c1618; color: var(--muted); }
+.chip-link { text-decoration: none; }
+.chip-link:hover { color: var(--cyan); border-color: var(--line-2); }
+.chip-link.is-live { color: var(--cyan); border-color: var(--line-2); }
 
 .main-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: .85rem; align-items: stretch; }
 .tiles { grid-template-columns: repeat(6, minmax(0, 1fr)); }

@@ -110,6 +110,10 @@ class DeviceState:
     demo_run_id: str | None = None
     demo_cycle: int = 0
     demo_fault: bool = False
+    # 能源侧注入的“装置跳机”等外部故障：在 until 之前该装置对外表现为保护态、毛电为零
+    external_fault: str | None = None
+    external_fault_station: str | None = None
+    external_fault_until: float = 0.0
 
     def record_change(self):
         self.revision += 1
@@ -143,6 +147,11 @@ def get_ready_device(device_id):
 
 def snapshot(device, state: DeviceState, now: float):
     volumes = equilibrium_volumes(device["model"])
+    external_active = state.external_fault is not None and now < state.external_fault_until
+    if state.external_fault is not None and not external_active:
+        state.external_fault = None
+        state.external_fault_station = None
+        state.external_fault_until = 0.0
     result = {
         "device": device,
         "revision": state.revision,
@@ -156,10 +165,58 @@ def snapshot(device, state: DeviceState, now: float):
         result["pulse"] = pulse
     else:
         outputs = calculate_outputs(state.inputs, volumes)
+    if external_active:
+        # 外部故障期间装置不出力：只把电功率相关字段压到 0，聚变功率等仍保留供回放核对
+        outputs = dict(outputs)
+        outputs["gross_electric_mwe"] = 0.0
+        outputs["electric_efficiency"] = 0.0
+        result["energy_fault"] = {
+            "reason": state.external_fault,
+            "station_id": state.external_fault_station,
+            "remaining_seconds": round(max(0.0, state.external_fault_until - now), 1),
+        }
     result["outputs"] = outputs
-    if state.demo_run_id:
-        result["demo"] = {"run_id": state.demo_run_id, "cycle": state.demo_cycle, "fault": state.demo_fault}
+    if state.demo_run_id or external_active:
+        result["demo"] = {
+            "run_id": state.demo_run_id,
+            "cycle": state.demo_cycle,
+            "fault": bool(state.demo_fault or external_active),
+        }
     return result
+
+
+def set_external_fault(device_id: str, reason: str, until: float, station_id: str | None = None) -> None:
+    """给装置打一个外部（能源侧）故障标记，直到 ``until`` 之前毛电为零。"""
+
+    device = get_ready_device(device_id)
+    with state_lock:
+        state = current_state(device)
+        state.external_fault = reason
+        state.external_fault_station = station_id
+        state.external_fault_until = until
+        state.record_change()
+
+
+def clear_external_faults_locked() -> int:
+    """清掉所有外部故障标记；调用方必须已持有 ``state_lock``。"""
+
+    cleared = 0
+    for device_id in DEVICES:
+        state = states.get(device_id)
+        if state is not None and state.external_fault is not None:
+            state.external_fault = None
+            state.external_fault_station = None
+            state.external_fault_until = 0.0
+            state.record_change()
+            cleared += 1
+    return cleared
+
+
+def clear_external_faults() -> int:
+    """清掉所有外部故障标记，返回被清掉的装置数。"""
+
+    with state_lock:
+        return clear_external_faults_locked()
 
 
 def current_state(device):
@@ -218,6 +275,8 @@ def telemetry_device(device, state: DeviceState, now: float, sampled_at: str):
     frame = snapshot(device, state, now)
     pulse = frame.pop("pulse", None)
     phase = pulse["phase"] if pulse else "steady"
+    if frame.get("energy_fault"):
+        phase = "protected"
     return {
         **frame,
         "sampled_at": sampled_at,
