@@ -1,7 +1,11 @@
+import asyncio
 import unittest
 from pathlib import Path
 
-from backend.main import app
+from starlette.requests import Request
+from starlette.responses import Response
+
+from backend.main import app, no_cache_pages, should_no_cache
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +39,23 @@ class EnergyPageTest(unittest.TestCase):
         self.assertIn("/static/tech.css", content)
         self.assertIn('data-fx="on"', content)
         self.assertIn('id="fx-toggle"', content)
+
+    def test_page_routes_get_no_store_headers(self) -> None:
+        """N7：无 .html 后缀的页面路由也必须带禁缓存头。"""
+        async def call_next(_request):
+            return Response("ok")
+
+        for path in ("/", "/energy", "/network", "/mission", "/digital-twin", "/digital-twin/tokamak-01", "/static/energy/page.js"):
+            self.assertTrue(should_no_cache(path), path)
+            scope = {
+                "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+                "method": "GET", "scheme": "http", "path": path, "raw_path": path.encode(),
+                "query_string": b"", "headers": [], "client": ("127.0.0.1", 1), "server": ("test", 80),
+            }
+            response = asyncio.run(no_cache_pages(Request(scope), call_next))
+            self.assertIn("no-store", response.headers.get("cache-control", ""), path)
+            self.assertEqual(response.headers.get("pragma"), "no-cache", path)
+            self.assertEqual(response.headers.get("expires"), "0", path)
 
 
 if __name__ == "__main__":

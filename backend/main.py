@@ -34,13 +34,27 @@ async def lifespan(app):
 app = FastAPI(title="Fusion Automation System", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
 
+NO_CACHE_PAGE_PATHS = {"/", "/energy", "/network", "/mission", "/digital-twin"}
+
+
+def should_no_cache(path: str) -> bool:
+    """页面路由（无 .html 后缀）、静态资源与设备子页面都不缓存。"""
+
+    return (
+        path in NO_CACHE_PAGE_PATHS
+        or path.startswith("/digital-twin/")
+        or path.endswith(".html")
+        or path.startswith("/static/")
+    )
+
+
 @app.middleware("http")
 async def no_cache_pages(request: Request, call_next):
     """演示期间页面与静态脚本不缓存，避免改了代码刷新后仍是旧 JS。"""
 
     response = await call_next(request)
     path = request.url.path
-    if path == "/" or path.endswith(".html") or path.startswith("/static/"):
+    if should_no_cache(path):
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"

@@ -266,7 +266,12 @@ class HealthAndResetTest(AgentTestBase):
         self.assertEqual(agent._advisories, [])
         self.assertEqual(runtime.auto_shed_state(), {})
         self.assertEqual(runtime.active_events(time.monotonic()), [])
-        self.assertEqual(runtime.snapshot()["stations"], [])  # 运行态清空，下一拍从 SOC 0.9 重新开始
+        snap = runtime.snapshot()
+        self.assertEqual(len(snap["stations"]), 6)  # N10：归零后立即推进一拍，避免 health/stations 空窗
+        self.assertTrue(all(row["soc"] >= 0.899 for row in snap["stations"]))
+        health = agent.agent_state()["health"]
+        self.assertIsNotNone(health.get("curtailed_mw"))
+        self.assertIsNotNone(health.get("soc_min"))
         self.assertAlmostEqual(float(self.device_inputs("stellarator-01")["te"]), 8.0)
         self.assertEqual(result["devices"]["stellarator-01"]["inputs"]["te"], 8.0)
         self.assertIn("归零", result["message"])
@@ -326,6 +331,24 @@ class HealthAndResetTest(AgentTestBase):
             self.assertIn(station_id, shed)
         agent_events = [item for item in runtime.recent_events(20) if item.get("kind") == "agent"]
         self.assertTrue(any("先斩后奏" in item["text"] for item in agent_events))
+
+    def test_tick_level_shed_recovers_with_short_fault_not_30s_default(self) -> None:
+        """N9：8 秒外部故障触发的 tick 级切负荷应随故障到期恢复，不能被拉到 31 秒。"""
+        runtime._reset_for_tests()
+        now = time.monotonic()
+        digital_twin.set_external_fault(
+            "stellarator-01", "异常：壁面破裂损坏", now + 8.0, station_id="station-03",
+        )
+        fault_gross = {"tokamak-01": 0.0, "tokamak-02": 0.0, "stellarator-01": 0.0, "frc-01": 0.114}
+        for index in range(3):
+            runtime.step(now + index * runtime.TICK_SECONDS, fault_gross)
+        self.assertAlmostEqual(runtime.auto_shed_state().get("station-01", 0.0), 0.30)
+        self.assertAlmostEqual(runtime.auto_shed_state().get("station-05", 0.0), 0.30)
+        with mock.patch("backend.energy.runtime.monotonic", return_value=now + 9.0):
+            runtime.step(now + 9.0, REALISTIC_GROSS)
+            self.assertEqual(runtime.auto_shed_state(), {})
+        digital_twin.clear_external_faults()
+        runtime._reset_for_tests()
 
 
 class RouteStatusTest(AgentTestBase):

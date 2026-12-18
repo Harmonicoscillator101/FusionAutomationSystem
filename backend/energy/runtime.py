@@ -294,7 +294,7 @@ def step(
             if verdict["level"] != rt.level:
                 rt.events.append(
                     {
-                        "time_seconds": round(elapsed, 3),
+                        "time_seconds": round(max(0.0, elapsed), 3),
                         "level": verdict["level"],
                         "reasons": verdict["reasons"],
                     }
@@ -308,15 +308,24 @@ def step(
             # 站级二级处置不只发生在 signal 时刻：级联/连锁事件可能把其他站
             # （尤其是纯受电站）拖入二级缺口，这里每拍检查并立即先斩后奏切负荷 30%。
             if verdict["level"] >= 2 and station.id not in _auto_shed:
-                remaining_span = max(
-                    (event.remaining(now) for event in _events if not event.expired(now)),
-                    default=30.0,
-                )
-                span = max(5.0, remaining_span + 1.0)
+                # N9：切负荷持续时间跟随当前最早的活跃扰动（注入事件或数字孪生外部故障），
+                # 不再取“全网最长事件”或用 30 秒默认值把 8 秒故障拉成 31 秒。
+                candidates = [event.remaining(now) for event in _events if not event.expired(now)]
+                try:
+                    from .. import digital_twin
+
+                    with digital_twin.state_lock:
+                        for dev_state in digital_twin.states.values():
+                            if dev_state.external_fault is not None and dev_state.external_fault_until > now:
+                                candidates.append(dev_state.external_fault_until - now)
+                except Exception:  # noqa: BLE001 - 读不到外部故障时仍用已收集的候选
+                    pass
+                remaining_span = min(candidates) if candidates else 10.0
+                span = max(2.0, remaining_span + 0.5)
                 _auto_shed[station.id] = 0.30
                 _auto_shed_until[station.id] = now + span
                 _event_log.append({
-                    "time_seconds": round(elapsed, 3),
+                    "time_seconds": round(max(0.0, elapsed), 3),
                     "kind": "agent",
                     "station_id": station.id,
                     "device_id": station.devices[0] if station.devices else None,
@@ -344,7 +353,7 @@ def step(
                 if text:
                     device_id = station.devices[0] if station.devices else None
                     _event_log.append({
-                        "time_seconds": round(elapsed, 3),
+                        "time_seconds": round(max(0.0, elapsed), 3),
                         "kind": "level_change",
                         "station_id": station.id,
                         "device_id": device_id,
@@ -607,6 +616,12 @@ def reset_demo() -> dict:
         _rocof_history.clear()
         _online_gross = {}
         _storage_headroom_mw = 0.0
+    # N10：归零后立即推进一拍，避免紧接着读 /api/energy/agent 或 health 时
+    # 出现 curtailed_mw=null / stations=[] 的空窗。
+    try:
+        _tick_once()
+    except Exception:  # noqa: BLE001 - 首拍失败不应让归零接口报错，后台循环会继续推进
+        pass
     return {"status": "reset", "message": "演示运行态已归零：事件、自动切负荷、SOC（回到 0.9）与运行计时全部重置。"}
 
 
@@ -667,7 +682,7 @@ def _record_injection(event: InjectedEvent, now: float) -> str:
             text += f"（{event.device_id}）"
         text += f"，持续 {event.duration_seconds:g} 秒"
         _event_log.append({
-            "time_seconds": round(elapsed, 3),
+            "time_seconds": round(max(0.0, elapsed), 3),
             "kind": event.kind,
             "station_id": event.station_id,
             "device_id": event.device_id,
@@ -800,7 +815,7 @@ def note_agent_event(text: str, device_id: str | None = None, station_id: str | 
     with _lock:
         elapsed = now - (_started if _started is not None else now)
         _event_log.append({
-            "time_seconds": round(elapsed, 3),
+            "time_seconds": round(max(0.0, elapsed), 3),
             "kind": "agent",
             "station_id": station_id,
             "device_id": device_id,

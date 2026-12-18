@@ -640,7 +640,7 @@ def submit_signal(payload: dict) -> dict:
     advisory = {
         "id": uuid4().hex,
         "created_at": utc_timestamp(),
-        "time_seconds": round(now - runtime.started_at(), 2) if runtime.started_at() else 0.0,
+        "time_seconds": max(0.0, round(now - runtime.started_at(), 2)) if runtime.started_at() else 0.0,
         "payload": payload,
         "findings": findings,
         "autonomous": autonomous,
@@ -752,6 +752,11 @@ def reset_demo() -> dict:
 
     global _pending, _last_result, _seen_shed
     restored, pulses_stopped = digital_twin.reset_device_states()
+    with digital_twin.state_lock:
+        active_demo_runs = sorted({
+            state.demo_run_id for state in digital_twin.states.values()
+            if getattr(state, "demo_run_id", None)
+        })
     runtime.reset_demo()
     with _lock:
         _pending = None
@@ -759,12 +764,20 @@ def reset_demo() -> dict:
         _advisories.clear()
         _seen_shed = {}
     message = "演示状态已归零：事件、自动切负荷、待批准需求与异常上报已清空，装置脉冲已停止、参数回设计基线，SOC 回 0.9。"
+    warnings: list[str] = []
+    if active_demo_runs:
+        warnings.append(
+            "检测到全系统演示仍处于运行态（demo_run_id 未清除）：能源归零已直接停止装置脉冲，"
+            "但不会结束总演示会话；请避免把“能源归零”与总演示交叉操作，必要时先结束总演示。"
+        )
+        message += " 注意：总演示仍在运行，见返回 warnings。"
     runtime.note_agent_event(message, severity="info")
     return {
         "status": "reset",
         "message": message,
         "devices": restored,
         "pulses_stopped": pulses_stopped,
+        "warnings": warnings,
     }
 
 
