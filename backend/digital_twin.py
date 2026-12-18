@@ -236,6 +236,46 @@ def clear_external_faults() -> int:
         return clear_external_faults_locked()
 
 
+def reset_device_states() -> tuple[dict[str, dict], list[str]]:
+    """把全部装置复位到出厂默认参数并停止/清除脉冲状态机与外部故障。
+
+    只改输入参数不够：托卡马克 `state.pulse` 仍是爬升中的对象时，
+    即便参数回默认值，下一次 snapshot 仍会沿旧脉冲继续爬升。
+    这里在同一把锁内把 pulse 置空、清外部故障、恢复默认输入，返回
+    (各装置复位后的 inputs/gross_mw, 被停止脉冲的装置 id 列表)。
+    """
+
+    restored: dict[str, dict] = {}
+    stopped: list[str] = []
+    now = monotonic()
+    with state_lock:
+        for device_id, meta in DEVICES.items():
+            defaults = meta.get("defaults")
+            if not defaults or meta.get("model") is None:
+                continue
+            state = states.get(device_id)
+            if state is None:
+                state = DeviceState(PlasmaInputs(**defaults))
+                states[device_id] = state
+            else:
+                if state.pulse is not None:
+                    stopped.append(device_id)
+                state.inputs = PlasmaInputs(**defaults)
+                state.pulse = None
+                state.external_fault = None
+                state.external_fault_station = None
+                state.external_fault_until = 0.0
+                state.demo_fault = False
+                state.record_change()
+            device = device_metadata(device_id)
+            snap = snapshot(device, state, now)
+            restored[device_id] = {
+                "inputs": snap["inputs"],
+                "gross_mw": round(snap["outputs"]["gross_electric_mwe"], 4),
+            }
+    return restored, stopped
+
+
 def current_state(device):
     device_id = device["id"]
     if device_id not in states:

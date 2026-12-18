@@ -887,15 +887,30 @@ $("inject-submit").addEventListener("click", async () => {
   const kind = $("inject-kind").value;
   const duration = Number($("inject-duration").value) || 20;
   const magnitude = MAGNITUDE_KINDS.has(kind) ? Number($("inject-magnitude").value) : null;
-  const body = { kind, station, device: kind === "device_trip" ? $("inject-device").value : null, duration_seconds: duration, magnitude };
+  /* 统一走 Agent 链路：顶部按钮与自由 JSON 都提交到 /api/energy/signal，
+     都会产生异常上报（advisory）、可按阈值触发自动切负荷，不再绕过 Agent。 */
+  let signalBody;
+  if (kind === "device_trip") {
+    signalBody = { device: { id: $("inject-device").value, fault: "disruption", duration_seconds: duration } };
+  } else if (kind === "storage_fault") {
+    signalBody = { storage: { station, duration_seconds: duration } };
+  } else if (kind === "line_limit") {
+    signalBody = { line: { station, derate: magnitude, duration_seconds: duration } };
+  } else if (kind === "load_surge") {
+    signalBody = { load: { station, multiplier: 1 + magnitude, duration_seconds: duration } };
+  } else if (kind === "fuel_interrupt") {
+    signalBody = { fuel_interrupt: { station, duration_seconds: duration } };
+  } else {
+    signalBody = { kind, station, device: null, duration_seconds: duration, magnitude };
+  }
   try {
-    await request("/api/inject", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const report = await request("/api/energy/signal", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(signalBody) });
     const city = stationCache.find((item) => item.id === station)?.city || station;
     injected.set(`${kind}:${station}`, { started: Date.now(), duration });
     const suffix = magnitude === null ? "" : ` · 幅值 ${magnitude.toFixed(2)}`;
     $("inject-feedback").className = "feedback";
-    $("inject-feedback").textContent = `已注入：${EVENT_LABELS[kind]} · ${city}（${duration} 秒后恢复）`;
-    logEvent(`注入 ${EVENT_LABELS[kind]} · ${city}（${duration} 秒${suffix}）`, "event");
+    $("inject-feedback").textContent = `已提交 Agent：${EVENT_LABELS[kind]} · ${city}（${duration} 秒后恢复）${suffix}` + (report?.headline ? ` · ${report.headline}` : "");
+    logEvent(`注入 ${EVENT_LABELS[kind]} · ${city}（${duration} 秒${suffix}，经 Agent）`, "event");
     await refresh();
   } catch (error) {
     $("inject-feedback").className = "feedback error";
@@ -1143,8 +1158,10 @@ function renderConsole() {
       ? `<div>当前事件：${esc(EVENT_LABELS[activeEvents[0]] || activeEvents[0])}</div>`
       : "";
   const health = agentData.health || {};
+  const baselineLabel = health.baseline_source === "design_defaults" ? "设计默认" : (health.baseline_source || "—");
+  const pulseList = Array.isArray(health.pulses_active) && health.pulses_active.length ? health.pulses_active.join("、") : "无";
   const healthText = health.curtailed_mw !== undefined
-    ? `<div class="health-line">全网弃电 ${fixed(health.curtailed_mw)} MW · 最高负载支路 ${esc(health.max_loading_line || "—")} ${(Number(health.max_loading || 0) * 100).toFixed(0)}% · 最低 SOC ${(Number(health.soc_min ?? 0) * 100).toFixed(1)}%（约 ${Math.round(Number(health.soc_charge_eta_seconds) || 0)} s 回满）</div>`
+    ? `<div class="health-line">全网弃电 ${fixed(health.curtailed_mw)} MW · 最高负载支路 ${esc(health.max_loading_line || "—")} ${(Number(health.max_loading || 0) * 100).toFixed(0)}% · 最低 SOC ${(Number(health.soc_min ?? 0) * 100).toFixed(1)}%（约 ${Math.round(Number(health.soc_charge_eta_seconds) || 0)} s 回满） · 判级基线 ${baselineLabel} · 运行中脉冲 ${esc(pulseList)}</div>`
     : "";
   $("console-detail").innerHTML = `${healthText}`
     + `<div>${esc(station.city)} · 等级 ${station.level} · 并网系数 ${fixed(station.net_fraction)}</div>`

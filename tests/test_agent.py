@@ -282,6 +282,51 @@ class HealthAndResetTest(AgentTestBase):
             dev_state = digital_twin.states.get("frc-01")
             self.assertTrue(dev_state is None or dev_state.external_fault is None)
 
+    def test_reset_demo_stops_active_tokamak_pulse(self) -> None:
+        """N1：归零必须停掉脉冲状态机，不能只改参数让旧脉冲继续爬升。"""
+        digital_twin.command_pulse("tokamak-01", "start")
+        self.assertNotEqual(agent._read_device("tokamak-01")["phase"], "idle")
+        result = agent.reset_demo()
+        self.assertIn("tokamak-01", result["pulses_stopped"])
+        self.assertEqual(agent._read_device("tokamak-01")["phase"], "idle")
+        self.assertAlmostEqual(agent._read_device("tokamak-01")["gross_mw"], 0.0)
+        self.assertEqual(agent.agent_state()["health"]["pulses_active"], [])
+
+    def test_baseline_is_design_default_not_previous_injection(self) -> None:
+        """N2：连续注入时判级/回退都相对设计基线，不回退到被污染的上一次值。"""
+        first = self.signal({"device": {"id": "stellarator-01", "inputs": {"te": 9.6}}})
+        self.assertEqual(first["threshold"], "first")
+        self.assertAlmostEqual(float(self.device_inputs("stellarator-01")["te"]), 9.6)  # 人类未批准，运行值留在 9.6
+        second = self.signal({"device": {"id": "stellarator-01", "inputs": {"te": 10.0}}})
+        self.assertEqual(second["threshold"], "first")  # 相对设计基线 8.0 为 +25%，不是相对 9.6 的 +4%
+        third = self.signal({"device": {"id": "stellarator-01", "inputs": {"te": 12.0}}})
+        self.assertEqual(third["threshold"], "second")  # 相对 8.0 恰 +50%
+        inputs = self.device_inputs("stellarator-01")
+        self.assertAlmostEqual(float(inputs["te"]), 8.0)
+        self.assertAlmostEqual(float(inputs["ti"]), 15.0)
+        self.assertAlmostEqual(float(inputs["ne"]), 12.0)
+        self.assertAlmostEqual(third["applied"]["device"]["gross_restored_mw"], 5.6185, delta=0.01)
+        self.assertEqual(agent.agent_state()["baseline_source"], "design_defaults")
+
+    def test_fuel_interrupt_goes_through_agent_signal(self) -> None:
+        advisory = self.signal({"fuel_interrupt": {"station": "station-03", "duration_seconds": 20}})
+        self.assertEqual(advisory["threshold"], "first")
+        self.assertEqual(advisory["suggested_action"]["type"], "auto_shed")
+        self.assertEqual(advisory["applied"]["fuel_interrupt"]["station"], "station-03")
+
+    def test_tick_level_second_alert_auto_sheds_receiving_stations(self) -> None:
+        """N5：级联/全网缺电把其他站（含纯受电站深圳、武汉）拖入二级时，tick 级监测也要处置。"""
+        runtime._reset_for_tests()
+        start = time.monotonic()
+        for index in range(5):
+            runtime.step(start + index * runtime.TICK_SECONDS, {})
+        shed = runtime.auto_shed_state()
+        for station_id in ("station-01", "station-03", "station-05", "station-08"):
+            self.assertAlmostEqual(shed.get(station_id, 0.0), 0.30)
+            self.assertIn(station_id, shed)
+        agent_events = [item for item in runtime.recent_events(20) if item.get("kind") == "agent"]
+        self.assertTrue(any("先斩后奏" in item["text"] for item in agent_events))
+
 
 class RouteStatusTest(AgentTestBase):
     """HTTP 映射：冲突给 409（不是 422 也不是 500），并确认 reset-demo 路由可用。"""

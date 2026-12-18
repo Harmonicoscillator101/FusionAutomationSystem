@@ -218,7 +218,7 @@ def step(
     with _lock:
         first_step = not _runtimes
         _ensure_runtimes(now)
-        _purge_auto_shed()
+        _purge_auto_shed(now)
         _events[:] = [event for event in _events if not event.expired(now)]
         elapsed = now - (_started if _started is not None else now)
         net_by_station: dict[str, float] = {}
@@ -305,6 +305,27 @@ def step(
             rt.soc = metrics["soc"]
             rt.last_update = now
             rt.actions = autonomous_actions(verdict["level"], metrics["gap_mw"], station.city)
+            # 站级二级处置不只发生在 signal 时刻：级联/连锁事件可能把其他站
+            # （尤其是纯受电站）拖入二级缺口，这里每拍检查并立即先斩后奏切负荷 30%。
+            if verdict["level"] >= 2 and station.id not in _auto_shed:
+                remaining_span = max(
+                    (event.remaining(now) for event in _events if not event.expired(now)),
+                    default=30.0,
+                )
+                span = max(5.0, remaining_span + 1.0)
+                _auto_shed[station.id] = 0.30
+                _auto_shed_until[station.id] = now + span
+                _event_log.append({
+                    "time_seconds": round(elapsed, 3),
+                    "kind": "agent",
+                    "station_id": station.id,
+                    "device_id": station.devices[0] if station.devices else None,
+                    "text": (
+                        f"{station.city} 站级升至二级紧急，Agent 先斩后奏：自动切负荷 30%，"
+                        f"{span:g} 秒内随异常结束自动恢复负荷，事后补报。"
+                    ),
+                    "severity": "alarm",
+                })
             if verdict["level"] != previous_level and not first_step:
                 new_level = verdict["level"]
                 if new_level > 0 and new_level > previous_level:
@@ -551,6 +572,23 @@ def health() -> dict:
         }
     except Exception as exc:  # noqa: BLE001 - 健康字段失败不应拖垮主接口
         result["reference"] = {"error": str(exc)}
+    result["baseline_source"] = "design_defaults"
+    try:
+        from .. import digital_twin
+
+        active_now = monotonic()
+        pulses_active: list[str] = []
+        with digital_twin.state_lock:
+            for device_id, dev_state in digital_twin.states.items():
+                pulse = dev_state.pulse
+                if pulse is None:
+                    continue
+                phase, _ = pulse.phase(pulse.elapsed(active_now))
+                if phase not in ("complete", "idle"):
+                    pulses_active.append(device_id)
+        result["pulses_active"] = sorted(pulses_active)
+    except Exception:  # noqa: BLE001 - 健康字段失败不应拖垮主接口
+        result["pulses_active"] = []
     return result
 
 
@@ -709,10 +747,10 @@ def clear_events() -> int:
         return count
 
 
-def _purge_auto_shed() -> None:
+def _purge_auto_shed(now: float | None = None) -> None:
     """调用方需持有 _lock：到期即撤销自动切负荷，避免异常结束后负荷永久偏低。"""
-    now = monotonic()
-    expired = [sid for sid, until in _auto_shed_until.items() if now >= until]
+    reference = monotonic() if now is None else now
+    expired = [sid for sid, until in _auto_shed_until.items() if reference >= until]
     for sid in expired:
         _auto_shed.pop(sid, None)
         _auto_shed_until.pop(sid, None)

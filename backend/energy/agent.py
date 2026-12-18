@@ -37,11 +37,13 @@ class RequestConflict(Exception):
 
 
 THRESHOLDS = {
-    "first": "任一参数偏离基线 ≥ 20%（含边界，浮点容差 1e-9），或负荷倍率 ≥ 1.2，或线路降额 ≥ 20%，或站级升到一级告警：Agent 主动汇报风险与方案，等待人类确认",
-    "second": "任一参数偏离基线 ≥ 50% 或超过硬上限（te>40 / ti>40 / ne>25），或负荷倍率 ≥ 1.5，或线路降额 ≥ 50%，或站级升到二级告警：Agent 先斩后奏（回退注入前基线 / 自动切负荷）并事后补报",
+    "first": "任一参数偏离设计基线（出厂默认参数）≥ 20%（含边界，浮点容差 1e-9），或负荷倍率 ≥ 1.2，或线路降额 ≥ 20%，或站级升到一级告警：Agent 主动汇报风险与方案，等待人类确认",
+    "second": "任一参数偏离设计基线 ≥ 50% 或超过硬上限（te>40 / ti>40 / ne>25），或负荷倍率 ≥ 1.5，或线路降额 ≥ 50%，或站级升到二级告警：Agent 先斩后奏（回退设计基线 / 自动切负荷）并事后补报",
 }
 # 装置物理校验硬上限（PlasmaInputs 上限 te/ti 80、ne 30），仅用于极端越界兜底；
-# 判级以“相对注入前基线的偏离”为准，避免按固定 20/30 截断反而把毛电抬到 30 MW 以上。
+# 判级以“相对设计基线（出厂默认参数）的偏离”为准，避免按固定 20/30 截断反而把毛电抬到 30 MW 以上；
+# 也避免把“上一次未处理的注入值”当成基线，造成连续注入时二级回退到被污染的值。
+BASELINE_SOURCE = "design_defaults"
 HARD_CEILING = {"te": 40.0, "ti": 40.0, "ne": 25.0}
 PARAM_MAX = {"te": 80.0, "ti": 80.0, "ne": 30.0}
 FIRST_DEVIATION = 0.20
@@ -115,6 +117,16 @@ def _read_device(device_id: str) -> dict:
             "aux_mw": frame["outputs"].get("auxiliary_mw", 0.0),
             "inputs": frame["inputs"],
         }
+
+
+def _design_baseline(device_id: str) -> dict:
+    """设计基线：装置出厂默认参数；不随运行值或未处理注入漂移。"""
+
+    defaults = DEVICES.get(device_id, {}).get("defaults") or {}
+    if not defaults:
+        return dict(_read_device(device_id)["inputs"])
+    validated = PlasmaInputs(**defaults).model_dump()
+    return {key: validated[key] for key in ("te", "ti", "ne", "fuel") if key in validated}
 
 
 def _device_station(device_id: str) -> str | None:
@@ -367,6 +379,7 @@ def submit_signal(payload: dict) -> dict:
             )
         before = _read_device(device_id)
         cleaned = {key: changes[key] for key in ("te", "ti", "ne", "fuel") if key in changes}
+        baseline = _design_baseline(device_id)
         try:
             patch_device_inputs(device_id, cleaned)
         except Exception as exc:  # noqa: BLE001 - 参数校验失败作为一条 finding 返回
@@ -383,7 +396,7 @@ def submit_signal(payload: dict) -> dict:
             for key in ("te", "ti", "ne"):
                 if key not in cleaned:
                     continue
-                old = float(before["inputs"][key])
+                old = float(baseline[key])
                 new = float(cleaned[key])
                 deviation = _deviation(old, new)
                 if deviation > worst_deviation:
@@ -392,14 +405,12 @@ def submit_signal(payload: dict) -> dict:
                 float(cleaned.get(k, 0)) > limit for k, limit in HARD_CEILING.items()
             )
             if critical_param or worst_deviation >= SECOND_DEVIATION - DEVIATION_EPS:
-                revert = {
-                    key: before["inputs"][key]
-                    for key in ("te", "ti", "ne")
-                    if key in before["inputs"] and cleaned.get(key) != before["inputs"][key]
-                }
+                # 回退目标固定为设计基线（出厂默认），不是本次注入前的运行值；
+                # 连续注入且前一次未处理时，运行值可能已被污染，不能作为安全回退点。
+                revert = {key: baseline[key] for key in ("te", "ti", "ne") if key in baseline}
                 restored = None
                 try:
-                    if revert:
+                    if any(not _same_value(key, after["inputs"].get(key), value) for key, value in revert.items()):
                         patch_device_inputs(device_id, revert)
                     restored = _read_device(device_id)
                 except Exception:  # noqa: BLE001 - 回退失败要在 finding 里明说，不能假装成功
@@ -408,25 +419,26 @@ def submit_signal(payload: dict) -> dict:
                     "severity": "critical",
                     "title": f"装置 {device_id} 参数越过安全边界",
                     "detail": (
-                        f"{worst_key} 偏离基线 {worst_deviation * 100:.0f}%，新输入 {_fmt_inputs(cleaned)}；"
+                        f"{worst_key} 相对设计基线偏离 {worst_deviation * 100:.0f}%，新输入 {_fmt_inputs(cleaned)}；"
                         f"毛电 {before['gross_mw']} → {after['gross_mw']} MW。"
                     ),
                     "autonomous": True,
                     "suggestion": (
-                        f"已先斩后奏：将 {device_id} 回退到注入前基线（{_fmt_inputs(revert)}），"
+                        f"已先斩后奏：将 {device_id} 回退到设计基线（{_fmt_inputs(revert)}），"
                         + (f"毛电回到 {restored['gross_mw']} MW，" if restored else "但回退接口未成功，请立即人工处理，")
                         + "事后补报。"
                     ),
                 })
                 if restored is not None:
                     autonomous.append({
-                        "action": "装置参数回退至注入前基线",
+                        "action": "装置参数回退至设计基线",
                         "detail": (
-                            f"已先斩后奏：{device_id} 参数由（{_fmt_inputs(cleaned)}）回退到（{_fmt_inputs(revert)}），"
-                            f"毛电回到 {restored['gross_mw']} MW（原基线 {before['gross_mw']} MW），事后补报。"
+                            f"已先斩后奏：{device_id} 参数由（{_fmt_inputs(cleaned)}）回退到设计基线（{_fmt_inputs(revert)}），"
+                            f"毛电回到 {restored['gross_mw']} MW（原运行值 {before['gross_mw']} MW），事后补报。"
                         ),
                     })
                     applied["device"]["auto_reverted_to"] = revert
+                    applied["device"]["baseline_source"] = BASELINE_SOURCE
                     applied["device"]["gross_restored_mw"] = restored["gross_mw"]
                 else:
                     autonomous.append({
@@ -434,19 +446,19 @@ def submit_signal(payload: dict) -> dict:
                         "detail": f"{device_id} 自动回退失败，参数仍为 {cleaned}，请立即人工处理。",
                     })
             elif worst_deviation >= FIRST_DEVIATION - DEVIATION_EPS:
-                baseline = {key: before["inputs"][key] for key in ("te", "ti", "ne") if key in before["inputs"]}
-                revert = {key: baseline[key] for key in cleaned if key in baseline and cleaned[key] != baseline[key]}
+                revert = {key: baseline[key] for key in cleaned if key in baseline and key in ("te", "ti", "ne") and not _same_value(key, cleaned[key], baseline[key])}
                 findings.append({
                     "severity": "warn",
                     "title": f"装置 {device_id} 参数异常偏离",
-                    "detail": f"{worst_key} 偏离基线 {worst_deviation * 100:.0f}%，毛电 {before['gross_mw']} → {after['gross_mw']} MW，已超出第一阈值。",
-                    "suggestion": f"方案：将 {device_id} 的 {worst_key} 回调到注入前基线（{_fmt_inputs(revert)}）；等待人类批准后执行。",
+                    "detail": f"{worst_key} 相对设计基线偏离 {worst_deviation * 100:.0f}%，毛电 {before['gross_mw']} → {after['gross_mw']} MW，已超出第一阈值。",
+                    "suggestion": f"方案：将 {device_id} 的 {worst_key} 回调到设计基线（{_fmt_inputs(revert)}）；等待人类批准后执行。",
                 })
                 if suggested is None:
                     suggested = {
                         "type": "revert_device", "device_id": device_id, "changes": revert,
                         "observed": {key: cleaned[key] for key in revert},
-                        "label": f"批准回退 {device_id} 到注入前基线",
+                        "baseline_source": BASELINE_SOURCE,
+                        "label": f"批准回退 {device_id} 到设计基线",
                     }
             else:
                 findings.append({
@@ -567,8 +579,30 @@ def submit_signal(payload: dict) -> dict:
                     "duration_seconds": duration, "expires_at": now + duration,
                     "label": f"批准对 {station.city} 预切负荷 15%（储能退出 {duration:g} 秒）",
                 }
+    fuel_block = payload.get("fuel_interrupt")
+    if isinstance(fuel_block, dict):
+        station_id = str(fuel_block.get("station") or payload.get("station") or "")
+        duration = _safe_duration(fuel_block.get("duration_seconds"), 20.0)
+        station = station_by_id(station_id)
+        try:
+            runtime.upsert(InjectedEvent(uuid4().hex, "fuel_interrupt", station_id, None, now, duration, 0.8))
+        except ValueError as exc:
+            findings.append({"severity": "warn", "title": "燃料事件被拒绝", "detail": str(exc), "suggestion": "等待现有事件结束后重试。"})
+        else:
+            applied["fuel_interrupt"] = {"station": station_id, "duration_seconds": duration}
+            findings.append({
+                "severity": "warn", "title": f"{station.city} 燃料供应中断",
+                "detail": f"该站聚变装置出力降至 20%，持续 {duration:g} 秒，可能出现净出力缺口。",
+                "suggestion": f"方案：对 {station.city} 切负荷 15%（持续 {duration:g} 秒）并调用储能顶缺口；等待人类批准后执行。",
+            })
+            if suggested is None:
+                suggested = {
+                    "type": "auto_shed", "station_id": station_id, "ratio": 0.15,
+                    "duration_seconds": duration, "expires_at": now + duration,
+                    "label": f"批准对 {station.city} 切负荷 15%（燃料中断 {duration:g} 秒）",
+                }
     if not applied and not findings:
-        raise ValueError("未识别的字段；支持 device / load / line / storage")
+        raise ValueError("未识别的字段；支持 device / load / line / storage / fuel_interrupt")
 
     time.sleep(0.8)  # 让能源循环至少推进一拍，带着实测站级越限一起汇报
     snapshot = runtime.snapshot()
@@ -714,35 +748,23 @@ def dismiss_advisory(advisory_id: str) -> dict:
 
 
 def reset_demo() -> dict:
-    """演示归零：清空事件/自动切负荷/运行态，装置参数回默认基线，清空待批准需求与异常上报。"""
+    """演示归零：清空事件/自动切负荷/运行态，停止并复位装置脉冲状态机，装置参数回设计基线，清空待批准需求与异常上报。"""
 
     global _pending, _last_result, _seen_shed
-    restored: dict[str, dict] = {}
-    for device_id, meta in DEVICES.items():
-        defaults = meta.get("defaults")
-        if not defaults:
-            continue
-        try:
-            snapshot = patch_device_inputs(device_id, dict(defaults))
-        except Exception as exc:  # noqa: BLE001 - 单个装置失败不影响其余归零
-            restored[device_id] = {"error": str(exc)}
-            continue
-        restored[device_id] = {
-            "inputs": snapshot["inputs"],
-            "gross_mw": round(snapshot["outputs"]["gross_electric_mwe"], 4),
-        }
-    digital_twin.clear_external_faults()
+    restored, pulses_stopped = digital_twin.reset_device_states()
     runtime.reset_demo()
     with _lock:
         _pending = None
         _last_result = None
         _advisories.clear()
         _seen_shed = {}
-    runtime.note_agent_event("演示状态已归零：事件、自动切负荷、待批准需求与异常上报已清空，装置参数回默认基线，SOC 回 0.9。", severity="info")
+    message = "演示状态已归零：事件、自动切负荷、待批准需求与异常上报已清空，装置脉冲已停止、参数回设计基线，SOC 回 0.9。"
+    runtime.note_agent_event(message, severity="info")
     return {
         "status": "reset",
-        "message": "演示状态已归零：事件、自动切负荷、待批准需求与异常上报已清空，装置参数回默认基线，SOC 回 0.9。",
+        "message": message,
         "devices": restored,
+        "pulses_stopped": pulses_stopped,
     }
 
 
@@ -824,6 +846,7 @@ def agent_state() -> dict:
         utterance = "全网红线监视中，暂无需人类决策的事项。"
     return {
         "thresholds": THRESHOLDS,
+        "baseline_source": BASELINE_SOURCE,
         "health": runtime.health(),
         "pending": pending,
         "last_result": last_result,
