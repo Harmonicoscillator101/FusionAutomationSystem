@@ -15,11 +15,13 @@ class NetworkApiTest(unittest.TestCase):
     def test_payload_station_count(self) -> None:
         gross = {"tokamak-01": 100.0}
         self.assertEqual(len(build_network_payload(5, gross)["network"]["stations"]), 5)
-        self.assertEqual(len(build_network_payload(10, gross)["network"]["stations"]), 10)
+        self.assertEqual(len(build_network_payload(6, gross)["network"]["stations"]), 6)
+        with self.assertRaises(ValueError):
+            build_network_payload(7, gross)
 
     def test_no_duplicate_station(self) -> None:
-        stations = build_network_payload(10, {})["network"]["stations"]
-        self.assertEqual(len({station["id"] for station in stations}), 10)
+        stations = build_network_payload(6, {})["network"]["stations"]
+        self.assertEqual(len({station["id"] for station in stations}), 6)
 
     def test_devices_rounding(self) -> None:
         payload = build_network_payload(5, {"tokamak-01": 123.4567})
@@ -33,7 +35,7 @@ class NetworkApiTest(unittest.TestCase):
         """同一响应里的 network 与 balance 不得对同一站给出两个净出力。"""
 
         balance = {"stations": [{"id": station.id, "net_mw": 0.0, "shortfall_mw": 1.5} for station in STATIONS]}
-        payload = build_network_payload(10, {"tokamak-01": 100.0}, balance)
+        payload = build_network_payload(6, {"tokamak-01": 100.0}, balance)
         for row in payload["network"]["stations"]:
             self.assertEqual(row["net_mw"], 0.0)
             self.assertEqual(row["shortfall_mw"], 1.5)

@@ -127,8 +127,11 @@ def build_network_payload(
     }
 
 
+MAX_STATIONS = len(STATIONS)
+
+
 @router.get("/network")
-def network(stations: int = Query(5, ge=5, le=10)) -> dict:
+def network(stations: int = Query(5, ge=5, le=MAX_STATIONS)) -> dict:
     """返回指定数量电站的当前网络快照。"""
 
     balance = balance_snapshot()
@@ -296,7 +299,7 @@ def update_storage_profile(request: StorageProfileRequest) -> dict:
 
 
 @router.get("/plan")
-def read_plan(stations: int = Query(10, ge=5, le=10)) -> dict:
+def read_plan(stations: int = Query(MAX_STATIONS, ge=5, le=MAX_STATIONS)) -> dict:
     """返回事前 / 事中 / 事后三段式处置方案。"""
 
     balance = balance_snapshot()

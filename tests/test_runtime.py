@@ -24,7 +24,7 @@ class RuntimeTest(unittest.TestCase):
 
     def test_step_creates_all_stations(self) -> None:
         runtime.step(0.0, {})
-        self.assertEqual(len(runtime.snapshot()["stations"]), 10)
+        self.assertEqual(len(runtime.snapshot()["stations"]), 6)
 
     def test_dwell_accumulates(self) -> None:
         values = []

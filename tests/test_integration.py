@@ -33,7 +33,7 @@ class IntegrationTest(unittest.TestCase):
         }
         try:
             payload = build_network_payload(
-                10, {"tokamak-01": 0.5, "tokamak-03": 1.25}, phases={"tokamak-03": "flat_top"}
+                6, {"tokamak-01": 0.5, "tokamak-03": 1.25}, phases={"tokamak-03": "flat_top"}
             )
         finally:
             digital_twin.DEVICES.pop("tokamak-03", None)

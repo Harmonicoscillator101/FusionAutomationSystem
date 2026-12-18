@@ -36,11 +36,7 @@ STATIONS: tuple[Station, ...] = (
     Station("station-03", "成都聚变电站", "成都", ("stellarator-01",), 0.91, 3.60, 1.080, 0.540),
     Station("station-04", "西安聚变电站", "西安", ("frc-01",), 0.87, 0.07, 0.050, 0.025),
     Station("station-05", "深圳聚变电站", "深圳", (), 0.96, 0.28, 0.084, 0.042),
-    Station("station-06", "包头聚变电站", "包头", (), 0.85, 0.09, 0.050, 0.025),
-    Station("station-07", "上海聚变电站", "上海", (), 0.92, 0.26, 0.078, 0.039),
     Station("station-08", "武汉聚变电站", "武汉", (), 0.88, 0.16, 0.050, 0.025),
-    Station("station-09", "兰州聚变电站", "兰州", (), 0.86, 0.06, 0.050, 0.025),
-    Station("station-10", "青岛聚变电站", "青岛", (), 0.93, 0.10, 0.050, 0.025),
 )
 
 
@@ -126,8 +122,8 @@ def station_aux_mw(station: Station, device_gross_mw: dict[str, float], phases: 
 def select_stations(count: int) -> tuple[Station, ...]:
     """按配置顺序选择指定数量且不重复的电站。"""
 
-    if not 5 <= count <= 10:
-        raise ValueError("station count must be in the range 5..10")
+    if not 5 <= count <= len(STATIONS):
+        raise ValueError(f"station count must be in the range 5..{len(STATIONS)}")
     return STATIONS[:count]
 
 

@@ -38,7 +38,7 @@ let lastStations = [];
 let networkLevel = 0;
 let sortDir = 0;          /* 0 不排序 / 1 缺口降序 / -1 升序 */
 let onlyAlarm = false;
-let stationCount = 10;    /* 5–10 站切换：只影响页面展示的站点集合，不改变全网计算 */
+let stationCount = 6;     /* 5–6 站切换：只影响页面展示的站点集合，不改变全网计算 */
 let soundOn = false;
 let chartFrame = 0;
 let canvasSize = { w: 0, h: 0, ratio: 0 };
@@ -788,7 +788,7 @@ function updateIntegrationUI(payload, balance) {
   const note = $("table-note");
   if (note) {
     const unassigned = payload.unassigned_devices || [];
-    const suffix = stationCount < 10 ? `（指标按所选站重算，频率仍为全网）` : "";
+    const suffix = stationCount < 6 ? `（指标按所选站重算，频率仍为全网）` : "";
     note.textContent = `${stationCount} / 10 个电站${suffix} · MW`
       + (unassigned.length ? ` · 未挂接站点的装置 ${unassigned.map((item) => item.id).join("、")}` : "");
   }
@@ -849,7 +849,7 @@ async function refresh() {
 
 /* —— 交互 —— */
 $("station-count").addEventListener("change", (event) => {
-  stationCount = Math.max(5, Math.min(10, Number(event.target.value) || 10));
+  stationCount = Math.max(5, Math.min(6, Number(event.target.value) || 6));
   refresh();
 });
 $("inject-kind").addEventListener("change", updateDevices);

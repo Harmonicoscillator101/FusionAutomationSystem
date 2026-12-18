@@ -47,7 +47,7 @@ class LinesApiTest(unittest.TestCase):
     def test_lines_payload_shape(self) -> None:
         self._warm()
         payload = network_lines()
-        self.assertEqual(len(payload["nodes"]), 10)
+        self.assertEqual(len(payload["nodes"]), 6)
         self.assertEqual(len(payload["lines"]), len(grid.LINES))
         self.assertIn("injection_mw", payload["pool"])
         self.assertGreater(payload["totals"]["flow_mw"], 0.0)
@@ -60,7 +60,7 @@ class LinesApiTest(unittest.TestCase):
         payload = network_lines()
         self.assertTrue(0 <= payload["pool"]["x"] <= 1)
         self.assertTrue(0 <= payload["pool"]["y"] <= 1)
-        self.assertEqual(len(payload["nodes"]), 10)
+        self.assertEqual(len(payload["nodes"]), 6)
         for node in payload["nodes"]:
             self.assertTrue(0 <= node["x"] <= 1)
             self.assertTrue(0 <= node["y"] <= 1)
@@ -82,8 +82,8 @@ class LinesApiTest(unittest.TestCase):
         self._warm()
         payload = network_lines()
         dead = [node for node in payload["nodes"] if node["id"] in {
-            "station-05", "station-06", "station-07", "station-08", "station-09", "station-10"}]
-        self.assertEqual(len(dead), 6)
+            "station-05", "station-08"}]
+        self.assertEqual(len(dead), 2)
         for node in dead:
             self.assertEqual(node["level"], 0)
             self.assertGreater(node["import_mw"], 0.0)
