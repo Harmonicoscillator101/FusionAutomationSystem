@@ -39,8 +39,8 @@
     <rect class="band" x="40" y="206" width="1160" height="96" rx="6"/>
     <text class="bandTitle" x="60" y="234">② 站点层 · 上网功率与储能铭牌</text>
     <text class="bandSub" x="60" y="252">backend/energy/sites.py</text>
-    <text class="item" x="60" y="274">十站：宁波 · 合肥 · 成都 · 西安 · 深圳 · 包头 · 上海 · 武汉 · 兰州 · 青岛</text>
-    <text class="mono" x="640" y="234">net_mw = Σ gross × net_fraction(0.85–0.96)</text>
+    <text class="item" x="60" y="274">六站：宁波 · 合肥 · 成都 · 西安 · 深圳 · 武汉</text>
+    <text class="mono" x="640" y="234">net_mw = Σ gross × net_fraction(0.87–0.96)</text>
     <text class="mono" x="640" y="254">storage_power_mw = 负荷 30% · storage_energy_mwh = 功率 × 档位（0.5 h / 2 h）</text>
     <text class="note" x="640" y="274">铭牌显式写在配置里，不再由负荷临时推算</text>
   </g>
@@ -52,7 +52,7 @@
     <text class="bandSub" x="60" y="376">backend/energy/grid.py · 11 节点 / 11 支路 / 1 个环</text>
     <text class="item" x="60" y="398">B′θ = P，Gauss-Seidel 逐次迭代至残差 &lt; 1e-6；f = (θi − θj) / x</text>
     <text class="mono" x="640" y="358">上级电网 = 平衡节点，支撑 ±0.60 MW</text>
-    <text class="mono" x="640" y="378">武汉—兰州联络线使网架成环：潮流按阻抗分配</text>
+    <text class="mono" x="640" y="378">成都—武汉联络线使网架成环：7 节点 7 支路，潮流按阻抗分配</text>
     <text class="note" x="640" y="398">收敛后返回 iterations / residual / loop_count，页面可直接显示</text>
   </g>
 

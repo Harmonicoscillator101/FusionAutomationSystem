@@ -324,20 +324,34 @@ def create_energy_request(payload: dict = Body(...)) -> dict:
 
     try:
         return agent.create_request(payload)
+    except agent.RequestConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     except (ValueError, KeyError) as exc:
         raise HTTPException(422, str(exc)) from exc
 
 
 @router.post("/energy/request/{request_id}/approve")
 def approve_energy_request(request_id: str, payload: dict = Body(...)) -> dict:
-    """批准某个方案并真正调整装置参数，返回调参前后毛电。"""
+    """批准某个方案并真正调整装置参数，返回调参前后毛电。
+
+    基线已变（提交需求后装置参数被别的操作改过）时返回 409，并且不会覆盖当前参数。
+    """
 
     try:
         return agent.approve_request(request_id, str(payload.get("option_id", "B")))
+    except agent.RequestConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(404, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/energy/reset-demo")
+def reset_energy_demo() -> dict:
+    """演示归零：清空事件 / 自动切负荷 / 待批准需求与异常上报，装置参数回默认基线，SOC 回 0.9。"""
+
+    return agent.reset_demo()
 
 
 @router.post("/energy/request/{request_id}/reject")

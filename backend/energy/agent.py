@@ -32,16 +32,43 @@ _last_result: dict | None = None
 _advisories: list[dict] = []
 _seen_shed: dict[str, float] = {}
 
+class RequestConflict(Exception):
+    """决策需求状态冲突（已有待批准需求、或批准时基线已变）：API 层映射为 HTTP 409。"""
+
+
 THRESHOLDS = {
-    "first": "任一参数偏离基线 ≥ 20%，或负荷倍率 ≥ 1.2，或线路降额 ≥ 20%，或站级升到一级告警：Agent 主动汇报风险与方案，等待人类确认",
+    "first": "任一参数偏离基线 ≥ 20%（含边界，浮点容差 1e-9），或负荷倍率 ≥ 1.2，或线路降额 ≥ 20%，或站级升到一级告警：Agent 主动汇报风险与方案，等待人类确认",
     "second": "任一参数偏离基线 ≥ 50% 或超过硬上限（te>40 / ti>40 / ne>25），或负荷倍率 ≥ 1.5，或线路降额 ≥ 50%，或站级升到二级告警：Agent 先斩后奏（回退注入前基线 / 自动切负荷）并事后补报",
 }
 # 装置物理校验硬上限（PlasmaInputs 上限 te/ti 80、ne 30），仅用于极端越界兜底；
 # 判级以“相对注入前基线的偏离”为准，避免按固定 20/30 截断反而把毛电抬到 30 MW 以上。
 HARD_CEILING = {"te": 40.0, "ti": 40.0, "ne": 25.0}
 PARAM_MAX = {"te": 80.0, "ti": 80.0, "ne": 30.0}
+FIRST_DEVIATION = 0.20
 SECOND_DEVIATION = 0.50
+# 0.1 量级参数做 +(1+0.2) 或 / 运算后，0.2 会算成 0.19999999999999996；
+# 判级时统一加 1e-9 的容差，使“恰好 +20% / +50%”落在阈值之内而不是被舍入漏判。
+DEVIATION_EPS = 1e-9
 AUTO_SHED_RATIO = 0.30
+BASELINE_KEYS = ("te", "ti", "ne", "fuel")
+
+
+def _deviation(old: float, new: float) -> float:
+    return abs(new - old) / max(old, 1e-6)
+
+
+def _same_value(key: str, left, right) -> bool:
+    if key == "fuel":
+        return str(left) == str(right)
+    try:
+        return abs(float(left) - float(right)) < 1e-6
+    except (TypeError, ValueError):
+        return False
+
+
+def _same_inputs(left: dict, right: dict) -> bool:
+    keys = set(left) | set(right)
+    return all(_same_value(key, left.get(key), right.get(key)) for key in keys)
 
 
 def _fmt_inputs(values: dict) -> str:
@@ -179,6 +206,12 @@ def create_request(payload: dict) -> dict:
     }
     global _pending
     with _lock:
+        # 不允许静默覆盖：同一时刻只保留一条待批准需求，新的提交直接拒绝（HTTP 409）
+        if _pending is not None:
+            raise RequestConflict(
+                f"已有待批准的决策需求（{_pending['device']} · {_pending['request']}），"
+                "请先批准或否决后再提交新的需求"
+            )
         _pending = proposal
     runtime.note_agent_event(
         f"收到决策层需求：{proposal['request']}。已调研 {device_id} 参数并给出 {len(options)} 个方案，推荐方案 B（预计毛电 {base['gross_mw']} → {options[1]['predicted_gross_mw']} MW），等待批准。",
@@ -203,6 +236,28 @@ def approve_request(request_id: str, option_id: str) -> dict:
         option = next((item for item in proposal["options"] if item["id"] == option_id), None)
         if option is None:
             raise ValueError(f"未知方案 {option_id}")
+        baseline_inputs = dict(proposal["baseline"]["inputs"])
+    current_inputs = _read_device(proposal["device"])["inputs"]
+    # 基线校验：方案里的 changes 是相对“提交需求那一刻”的装置参数算出的。
+    # 若等待批准期间装置参数被别的操作（控制台 PATCH / 其他接口）改过，
+    # 直接套用会把人家的修改硬覆盖掉，因此作废本条需求并提示重新提交。
+    if not _same_inputs(current_inputs, baseline_inputs):
+        note = (
+            f"基线已变：{proposal['device']} 的装置参数在需求提交后已被修改，"
+            "原方案不再适用，本需求已作废，未执行任何动作，请重新提交需求。"
+        )
+        with _lock:
+            if _pending is not None and _pending["id"] == request_id:
+                _pending = None
+            _last_result = {
+                "status": "superseded",
+                "request_id": request_id,
+                "message": note,
+                "baseline": baseline_inputs,
+                "current": current_inputs,
+            }
+        runtime.note_agent_event(note, device_id=proposal["device"], station_id=proposal["station"], severity="warn")
+        raise RequestConflict(note)
     before = _read_device(proposal["device"])["gross_mw"]
     snapshot = patch_device_inputs(proposal["device"], option["changes"])
     after = round(snapshot["outputs"]["gross_electric_mwe"], 4)
@@ -263,6 +318,12 @@ def submit_signal(payload: dict) -> dict:
         device_id = str(fault_block.get("id") or payload.get("device_id") or "")
         if not device_id or device_id not in DEVICES:
             raise ValueError(f"未知装置 {device_id or '（空）'}")
+        if fault_block.get("inputs") or fault_block.get("params"):
+            # 以前这里会静默丢弃 inputs，调用方以为“故障 + 调参”都生效了；现在直接拒绝
+            raise ValueError(
+                "device.fault 与 device.inputs 不能同时给：device.fault 会触发保护停机并执行回退，"
+                "inputs 不会生效；请拆成两次提交，或只保留其一"
+            )
         duration = _safe_duration(fault_block.get("duration_seconds"), 20.0)
         shed_seconds = duration
         fault_raw = str(fault_block.get("fault") or fault_block.get("anomaly"))
@@ -324,13 +385,13 @@ def submit_signal(payload: dict) -> dict:
                     continue
                 old = float(before["inputs"][key])
                 new = float(cleaned[key])
-                deviation = abs(new - old) / max(old, 1e-6)
+                deviation = _deviation(old, new)
                 if deviation > worst_deviation:
                     worst_deviation, worst_key = deviation, key
             critical_param = any(
                 float(cleaned.get(k, 0)) > limit for k, limit in HARD_CEILING.items()
             )
-            if critical_param or worst_deviation >= SECOND_DEVIATION:
+            if critical_param or worst_deviation >= SECOND_DEVIATION - DEVIATION_EPS:
                 revert = {
                     key: before["inputs"][key]
                     for key in ("te", "ti", "ne")
@@ -372,7 +433,7 @@ def submit_signal(payload: dict) -> dict:
                         "action": "装置参数回退失败",
                         "detail": f"{device_id} 自动回退失败，参数仍为 {cleaned}，请立即人工处理。",
                     })
-            elif worst_deviation >= 0.2:
+            elif worst_deviation >= FIRST_DEVIATION - DEVIATION_EPS:
                 baseline = {key: before["inputs"][key] for key in ("te", "ti", "ne") if key in before["inputs"]}
                 revert = {key: baseline[key] for key in cleaned if key in baseline and cleaned[key] != baseline[key]}
                 findings.append({
@@ -497,8 +558,15 @@ def submit_signal(payload: dict) -> dict:
             findings.append({
                 "severity": "warn", "title": f"{station.city} 储能退出运行",
                 "detail": "储能不可用，缺口只能由上级电网与相邻站支援。",
-                "suggestion": f"建议密切监视该站缺口（{duration:g} 秒内），必要时由人类批准切负荷；当前等待确认。",
+                "suggestion": f"方案：对 {station.city} 切负荷 15%（持续 {duration:g} 秒）以弥补储能退出期间的缺口；等待人类批准后执行。",
             })
+            if suggested is None:
+                # 以前这里只给 finding 不给方案，界面没有批准按钮；现在给一个可执行的预切负荷方案
+                suggested = {
+                    "type": "auto_shed", "station_id": station_id, "ratio": 0.15,
+                    "duration_seconds": duration, "expires_at": now + duration,
+                    "label": f"批准对 {station.city} 预切负荷 15%（储能退出 {duration:g} 秒）",
+                }
     if not applied and not findings:
         raise ValueError("未识别的字段；支持 device / load / line / storage")
 
@@ -645,6 +713,39 @@ def dismiss_advisory(advisory_id: str) -> dict:
     return {"status": "dismissed", "message": result["resolution_note"], "advisory": result}
 
 
+def reset_demo() -> dict:
+    """演示归零：清空事件/自动切负荷/运行态，装置参数回默认基线，清空待批准需求与异常上报。"""
+
+    global _pending, _last_result, _seen_shed
+    restored: dict[str, dict] = {}
+    for device_id, meta in DEVICES.items():
+        defaults = meta.get("defaults")
+        if not defaults:
+            continue
+        try:
+            snapshot = patch_device_inputs(device_id, dict(defaults))
+        except Exception as exc:  # noqa: BLE001 - 单个装置失败不影响其余归零
+            restored[device_id] = {"error": str(exc)}
+            continue
+        restored[device_id] = {
+            "inputs": snapshot["inputs"],
+            "gross_mw": round(snapshot["outputs"]["gross_electric_mwe"], 4),
+        }
+    digital_twin.clear_external_faults()
+    runtime.reset_demo()
+    with _lock:
+        _pending = None
+        _last_result = None
+        _advisories.clear()
+        _seen_shed = {}
+    runtime.note_agent_event("演示状态已归零：事件、自动切负荷、待批准需求与异常上报已清空，装置参数回默认基线，SOC 回 0.9。", severity="info")
+    return {
+        "status": "reset",
+        "message": "演示状态已归零：事件、自动切负荷、待批准需求与异常上报已清空，装置参数回默认基线，SOC 回 0.9。",
+        "devices": restored,
+    }
+
+
 # —— 分层 Agent 状态 ——
 
 def agent_state() -> dict:
@@ -723,6 +824,7 @@ def agent_state() -> dict:
         utterance = "全网红线监视中，暂无需人类决策的事项。"
     return {
         "thresholds": THRESHOLDS,
+        "health": runtime.health(),
         "pending": pending,
         "last_result": last_result,
         "advisories": advisories,

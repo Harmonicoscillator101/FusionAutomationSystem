@@ -630,6 +630,30 @@ $("storage-toggle").addEventListener("click", async () => {
   }
 });
 
+const resetDemoButton = $("reset-demo");
+if (resetDemoButton) {
+  resetDemoButton.addEventListener("click", async () => {
+    resetDemoButton.disabled = true;
+    try {
+      const result = await request("/api/energy/reset-demo", { method: "POST" });
+      lastSignalReport = null;
+      lastSignalHtml = "";
+      pendingProposal = null;
+      renderedProposalId = null;
+      $("signal-result").innerHTML = "暂无异常上报。";
+      $("request-result").textContent = "暂无需求。提交后 Agent 将给出多个方案、推荐项与风险。";
+      logEvent(result.message || "演示状态已归零", "event");
+      await refresh();
+      await refreshAgent();
+      await refreshPlan();
+    } catch (error) {
+      logEvent(`演示归零失败：${error.message}`, "alarm");
+    } finally {
+      resetDemoButton.disabled = false;
+    }
+  });
+}
+
 /* —— 三段式方案：每 2 秒按运行态重算一次，不必跟 500 ms 一起刷 —— */
 async function refreshPlan() {
   try {
@@ -789,7 +813,8 @@ function updateIntegrationUI(payload, balance) {
   if (note) {
     const unassigned = payload.unassigned_devices || [];
     const suffix = stationCount < 6 ? `（指标按所选站重算，频率仍为全网）` : "";
-    note.textContent = `${stationCount} / 10 个电站${suffix} · MW`
+    const totalStations = stationCache.length || 6;
+    note.textContent = `${stationCount} / ${totalStations} 个电站${suffix} · MW`
       + (unassigned.length ? ` · 未挂接站点的装置 ${unassigned.map((item) => item.id).join("、")}` : "");
   }
   const rail = $("rail-stations");
@@ -1111,12 +1136,23 @@ function renderConsole() {
   const storageText = (station.active_events || []).includes("storage_fault")
     ? "退出运行"
     : (station.delivered_mw > 0.005 ? "放电中" : (safeNumber(station.soc) >= 0.999 ? "满电待机" : "回充"));
-  $("console-detail").innerHTML = `
-    <div>${esc(station.city)} · 等级 ${station.level} · 并网系数 ${fixed(station.net_fraction)}</div>
-    <div>净出力 ${fixed(station.net_mw)} MW（毛电 ${fixed(station.gross_mw)} / 厂用 ${fixed(station.aux_mw)}）</div>
-    <div>负荷 ${fixed(station.demand_mw)} MW · 缺口 ${fixed(station.shortfall_mw)} MW · 受入 ${fixed(station.import_mw)} MW</div>
-    <div>储能 ${fixed(station.storage_power_mw)} MW · SOC ${(safeNumber(station.soc) * 100).toFixed(1)}% · ${storageText}</div>
-    <div>${Number(station.shed_ratio) > 0 ? `已自动切负荷 ${Math.round(Number(station.shed_ratio) * 100)}%（先斩后奏）` : "未触发自动切负荷"}</div>`;
+  const activeEvents = station.active_events || [];
+  const eventText = activeEvents.length > 1
+    ? `<div class="sev-warn">该站当前叠加 ${activeEvents.length} 个事件：${activeEvents.map((kind) => esc(EVENT_LABELS[kind] || kind)).join("、")}</div>`
+    : activeEvents.length === 1
+      ? `<div>当前事件：${esc(EVENT_LABELS[activeEvents[0]] || activeEvents[0])}</div>`
+      : "";
+  const health = agentData.health || {};
+  const healthText = health.curtailed_mw !== undefined
+    ? `<div class="health-line">全网弃电 ${fixed(health.curtailed_mw)} MW · 最高负载支路 ${esc(health.max_loading_line || "—")} ${(Number(health.max_loading || 0) * 100).toFixed(0)}% · 最低 SOC ${(Number(health.soc_min ?? 0) * 100).toFixed(1)}%（约 ${Math.round(Number(health.soc_charge_eta_seconds) || 0)} s 回满）</div>`
+    : "";
+  $("console-detail").innerHTML = `${healthText}`
+    + `<div>${esc(station.city)} · 等级 ${station.level} · 并网系数 ${fixed(station.net_fraction)}</div>`
+    + `<div>净出力 ${fixed(station.net_mw)} MW（毛电 ${fixed(station.gross_mw)} / 厂用 ${fixed(station.aux_mw)}）</div>`
+    + `<div>负荷 ${fixed(station.demand_mw)} MW · 缺口 ${fixed(station.shortfall_mw)} MW · 受入 ${fixed(station.import_mw)} MW</div>`
+    + `<div>储能 ${fixed(station.storage_power_mw)} MW · SOC ${(safeNumber(station.soc) * 100).toFixed(1)}% · ${storageText}</div>`
+    + eventText
+    + `<div>${Number(station.shed_ratio) > 0 ? `已自动切负荷 ${Math.round(Number(station.shed_ratio) * 100)}%（先斩后奏）` : "未触发自动切负荷"}</div>`;
   const form = $("console-device-form");
   if (!dev) {
     form.innerHTML = "<span>该站暂无直连聚变装置。</span>";
@@ -1299,6 +1335,9 @@ $("request-result").addEventListener("click", async (event) => {
     }
   } catch (error) {
     $("request-result").innerHTML = `<div class="sev-critical">操作失败：${esc(error.message)}</div>`;
+    pendingProposal = null;
+    renderedProposalId = null;
+    refreshAgent();
   }
 });
 

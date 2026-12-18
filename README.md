@@ -104,21 +104,29 @@ Invoke-RestMethod $device
 
 ## 能源网络与电网拓扑
 
-能源侧把装置毛电功率换算为十座电站的并网净出力，再按**迭代直流潮流**解算潮流、弃电与缺电，同时用一个单区域摆动方程算出系统频率与惯量，并给出缺口与频率两套分级判定。[能源中枢](http://127.0.0.1:8000/energy) 展示站级供需、储能状态、90 秒缺口与频率曲线、三段式处置方案，[电网拓扑](http://127.0.0.1:8000/network) 展示网架拓扑与潮流，两页共用深色控制台皮肤，并可互相跳转。
+能源侧把装置毛电功率换算为六座电站（宁波、合肥、成都、西安、深圳、武汉）的并网净出力，再按**迭代直流潮流**解算潮流、弃电与缺电，同时用一个单区域摆动方程算出系统频率与惯量，并给出缺口与频率两套分级判定。[能源中枢](http://127.0.0.1:8000/energy) 展示站级供需、储能状态、90 秒缺口与频率曲线、三段式处置方案，[电网拓扑](http://127.0.0.1:8000/network) 展示网架拓扑与潮流，两页共用深色控制台皮肤，并可互相跳转。
 
 ### 接口清单
 
 | 请求 | 参数 | 响应键 | 用途 |
 | --- | --- | --- | --- |
-| `GET /api/network` | `stations`（5–10，默认 5） | `query`、`devices`（含 `gross_mw`、`phase`）、`unassigned_devices`、`network`（`stations[].gross_mw/aux_mw/phase`、`totals.aux_mw`）、`totals`、`balance`（含 `demo` 会话信息）、`updated_at` | 站级汇总快照，`balance` 为运行态全量；`aux_mw` 是装置自用（回环）功率；`unassigned_devices` 列出已注册但未挂接任何站点的装置（不会被静默吞掉）；`balance.demo` 给出 `run_id / active / elapsed_seconds` |
+| `GET /api/network` | `stations`（5–6，默认 5） | `query`、`devices`（含 `gross_mw`、`phase`）、`unassigned_devices`、`network`（`stations[].gross_mw/aux_mw/phase`、`totals.aux_mw`）、`totals`、`balance`（含 `demo` 会话信息）、`updated_at` | 站级汇总快照，`balance` 为运行态全量；`aux_mw` 是装置自用（回环）功率；`unassigned_devices` 列出已注册但未挂接任何站点的装置（不会被静默吞掉）；`balance.demo` 给出 `run_id / active / elapsed_seconds` |
 | `GET /api/energy/events` | `limit`（1–60，默认 20） | `events[]`（`time_seconds`、`kind`、`station_id`、`device_id`、`text`、`severity`）、`active[]`、`demo` | 能源侧最近事件（注入 + 站级告警升降），供其他页面或外部脚本读取；若全系统演示正在运行，同一批事件也会写入 `/api/device-agents` 的事件流（`actor` 为“能源子 Agent”） |
 | `GET /api/network/lines` | 无 | `tick_seconds`、`solver`、`pool`、`nodes`、`lines`、`totals` | 网架拓扑、每条线路潮流与各站受送电，供 `/network` 绘图；`solver` 给出迭代次数、残差与独立回路数 |
-| `GET /api/network/stations` | 无 | `id`、`name`、`city`、`label`、`net_fraction`、`storage_power_mw`、`storage_energy_mwh`、`devices` | 十座电站的静态配置（储能功率为铭牌，容量按当前档位折算） |
+| `GET /api/network/stations` | 无 | `id`、`name`、`city`、`label`、`net_fraction`、`storage_power_mw`、`storage_energy_mwh`、`devices` | 六座电站的静态配置（储能功率为铭牌，容量按当前档位折算） |
 | `GET /api/network/storage-profile` | 无 | `profile`、`label`、`hours`、`options[]` | 当前储能时长档位（`demo30` 0.5 h / `real2h` 2 h） |
 | `POST /api/network/storage-profile` | `profile` | 同上 | 切换档位；只改容量、不改 SOC 比例，非法档位返回 422 |
-| `GET /api/plan` | `stations`（5–10，默认 10） | `headline`、`max_level`、`stages[]`（`pre`/`during`/`post`）、`apply_policy`、`generated_at` | 三段式处置方案，每条 `item` 含 `severity`、`text`、`evidence` |
-| `POST /api/inject` | `kind`、`station`、`device`、`duration_seconds`（5–120，默认 20）、`magnitude`（0.05–0.95，可选） | `id`、`kind`、`station`、`device`、`duration_seconds`、`magnitude`、`expires_at_seconds`、`outcome` | 注入一次扰动；同站同类事件替换旧事件，活跃事件上限 3，超出返回 HTTP 409 |
+| `GET /api/plan` | `stations`（5–6，默认 6） | `headline`、`max_level`、`stages[]`（`pre`/`during`/`post`）、`apply_policy`、`generated_at` | 三段式处置方案，每条 `item` 含 `severity`、`text`、`evidence` |
+| `POST /api/inject` | `kind`、`station`、`device`、`duration_seconds`（5–120，默认 20）、`magnitude`（0.05–0.95，可选） | `id`、`kind`、`station`、`device`、`duration_seconds`、`magnitude`、`expires_at_seconds`、`outcome` | 注入一次扰动；同站同类事件替换旧事件，同站不同类事件可并存，活跃事件上限 3，超出返回 HTTP 409 |
 | `GET /api/inject` | 无 | `events[]`，每项含 `id`、`kind`、`station_id`、`device_id`、`remaining_seconds`、`magnitude` | 读取当前未过期的扰动 |
+| `GET /api/energy/agent` | 无 | `thresholds`、`health`、`pending`、`last_result`、`advisories`、`auto_shed`、`stations`、`devices`、`agents` | 能源侧分层 Agent 全量状态；`health` 为代码实时算出的关键数字（当前弃电 `curtailed_mw`、最高负载支路 `max_loading_line / max_loading`、最低 SOC 与回满时间 `soc_min / soc_charge_eta_seconds`，以及 `reference` 参考工况两组口径的弃电与最高负载），文档与答辩引用实测数字时以此为准 |
+| `POST /api/energy/request` | `station`、`device`、`direction`（`raise`/`lower`）、`change_percent`（5–50） | 需求对象（`id`、`baseline`、`options[3]`、`recommended`） | 类型①：生成 A/B/C 三方案；同一时刻只保留 1 条待批准需求，已有待批准需求时返回 HTTP 409（不静默覆盖） |
+| `POST /api/energy/request/{id}/approve` | `option_id`（A/B/C） | 调参结果（`before_gross_mw`、`after_gross_mw`、`delta_mw`、`message`） | 批准方案并真正 PATCH 装置参数；批准前校验当前装置参数是否仍等于需求提交时的基线，不一致（基线已变）返回 HTTP 409 并作废该需求，不覆盖现有参数 |
+| `POST /api/energy/request/{id}/reject` | 无 | 否决结果 | 否决待批准需求，不改参数 |
+| `POST /api/energy/signal` | 自由 JSON（`device.inputs` / `device.fault` / `load` / `line` / `storage`，可组合） | 异常上报对象（`findings`、`autonomous`、`suggested_action`、`threshold`） | 类型②：阈值判定与先斩后奏；`device.fault` 与 `device.inputs` 不能同时给（同时给返回 HTTP 422），避免 inputs 被静默丢弃；一级异常给出可批准方案（含 `storage` 退出时的预切负荷方案），二级先斩后奏 |
+| `POST /api/energy/advisory/{id}/approve` | 无 | 执行结果 | 批准并执行一级异常方案；异常已结束则标记 `expired` 并返回 HTTP 422；`revert_device` 在参数已被他处修改时标记 `superseded` |
+| `POST /api/energy/advisory/{id}/dismiss` | 无 | 忽略结果 | 忽略该方案，不执行动作 |
+| `POST /api/energy/reset-demo` | 无 | `status`、`message`、`devices`（各装置回默认基线后的 `inputs` 与 `gross_mw`） | 演示归零：清空事件、自动切负荷、待批准需求与异常上报；装置参数回默认基线，SOC 回 0.9，演示重新计时（`/energy` 顶部“演示归零”按钮） |
 
 扰动类型见 `backend/energy/events.py` 的 `EVENT_KINDS`：`device_trip`、`storage_fault`、`line_limit`、`load_surge`、`fuel_interrupt`；未填 `magnitude` 时取 `DEFAULT_MAGNITUDE`。以上五个接口都注册在 `backend/energy/routes.py` 的 `router` 里，请求体由 `InjectRequest` 的 `Field` 约束（`extra="forbid"`），校验失败返回 HTTP 422。
 
@@ -126,9 +134,9 @@ Invoke-RestMethod $device
 
 线路对象由 `backend/energy/grid.py` 的 `Line` 与 `settle()` 给出，必需字段为 `a`、`b`（两端节点 id，`pool` 表示上级电网）、`capacity_mw`（容量）、`x_pu`（相对电抗）、`flow_mw`（带符号潮流）、`magnitude_mw`（潮流绝对值）、`loading`（负载率 = 绝对值 / 容量）；另附 `from`、`to`（功率实际流向）与 `overloaded`（`loading > 1.0`）。
 
-网架共 11 个节点、11 条支路，含一条“武汉—兰州”联络线，独立回路数为 1：因此 `settle()` 必须迭代求解，潮流按阻抗分配而不是按子树求和。实现为 Gauss-Seidel 解 `B′θ = P`（`θ_pool = 0` 作平衡节点），收敛阈值 1e-6，最多 400 次；返回 `method`、`iterations`、`converged`、`residual_mw` 与 `loop_count`，`/api/network/lines` 的 `solver` 与 `/api/network` 响应里 `balance.totals` 的 `grid_iterations / grid_residual_mw / grid_loops` 都直接来自这里。
+网架共 7 个节点（上级电网 pool + 6 座电站）、7 条支路，含一条“成都—武汉”联络线，独立回路数为 1：因此 `settle()` 必须迭代求解，潮流按阻抗分配而不是按子树求和。实现为 Gauss-Seidel 解 `B′θ = P`（`θ_pool = 0` 作平衡节点），收敛阈值 1e-6，最多 400 次；返回 `method`、`iterations`、`converged`、`residual_mw` 与 `loop_count`，`/api/network/lines` 的 `solver` 与 `/api/network` 响应里 `balance.totals` 的 `grid_iterations / grid_residual_mw / grid_loops` 都直接来自这里。
 
-容量只标不反馈：`capacity_mw` 用于算负载率与标红，不反过来限流、不触发切负荷（见"已知限制"）。为避免无扰动时宁波一带的负荷通道就顶红（宁波站点出力随数字孪生阶段波动，出力归零时 武汉→合肥→宁波 这条通道要独自供宁波/上海/青岛约 0.87 MW 的负荷），08-02 与 02-01 的容量按 1.4 MW 给定，参考工况下最高负载率约 90%，只有叠加负荷突增或通道受限才会出现红色超载，语义上更像“真的出事了”。
+容量只标不反馈：`capacity_mw` 用于算负载率与标红，不反过来限流、不触发切负荷（见"已知限制"）。为避免无扰动时线路就顶红，武汉—合肥（08-02）与合肥—宁波（02-01）两条受电通道容量按 1.4 MW 给定。实测（`scripts/energy_balance_probe.py` 或 `GET /api/energy/agent` 的 `health`）：参考工况（四台装置按 D–T 基准 8/15/12 平顶出力）下弃电 1.577 MW（负荷谷时 elapsed=0 s）/ 0.921 MW（负荷峰时 elapsed=21600 s），最高负载支路为武汉—深圳 0.448；当前运行工况（两台托卡马克待机、仅仿星器 5.619 MW 与 FRC 0.114 MW 并网）弃电约 0.10–0.11 MW，最高负载支路为成都—武汉约 0.63。只有叠加负荷突增或通道受限才会出现红色超载，语义上更像“真的出事了”。
 
 站点对象由 `backend/energy/runtime.py` 的 `snapshot()` 给出：`id`、`name`、`city`、`level`、`soc`、`storage_power_mw`、`storage_energy_mwh`、`exhausted`、`dwell_seconds`、`net_mw`、`demand_mw`、`shortfall_mw`、`delivered_mw`、`actions`、`recent_events`、`active_events`、`import_mw`、`export_mw`、`unmet_mw`。
 
@@ -163,7 +171,7 @@ Invoke-RestMethod $device
 - `/energy` 顶部“储能 · 30 分钟 / 2 小时”按钮直接调 `POST /api/network/storage-profile` 切档，切换只改容量不改 SOC，切换记录会写进“最近事件”。
 - `/energy` 底部“三段式处置方案”每 2 秒取一次 `GET /api/plan`，把当前运行态整理成事前预判、事中响应、事后复盘三栏，每条都带 `severity` 与 `evidence`（悬停可见来源字段），并明确写“只出方案不自动执行”。
 - `/energy` 的站级表共九列（电站、净出力、受入、城市负荷、缺口、储能、SOC、事件、建议），可点表头按缺口排序、勾选“只看告警站”；“建议”列渲染后端 `actions`（第一个动作 + 剩余条数，悬停看完整说明），把“切负荷 30% / 储能满放 / 升级通知”从白算变成可见。点任一行会跳到 `/network?focus=<station-id>`，拓扑页只把该站与相连线路描成青色高亮，不改任何数据。页面的“导出记录”按钮把当前 90 秒采样（缺口、放电、最低 SOC）与最近 8 条事件日志存成 JSON，纯前端产物，不是后端归档。
-- 并网折算使用 `backend/energy/sites.py` 中 `STATIONS` 的分站效率 `net_fraction`（0.85–0.96），不复用 `backend/demo.py` 的 `STATION_NET_FRACTION = 0.9`；后者只服务首页演示的需求预设（`PRESET_DEMAND_FRACTION = 0.95`）。若后续要回到单一常量，只需改 `sites.py` 的取值，不影响 `demo.py`。
+- 并网折算使用 `backend/energy/sites.py` 中 `STATIONS` 的分站效率 `net_fraction`（0.87–0.96），不复用 `backend/demo.py` 的 `STATION_NET_FRACTION = 0.9`；后者只服务首页演示的需求预设（`PRESET_DEMAND_FRACTION = 0.95`）。若后续要回到单一常量，只需改 `sites.py` 的取值，不影响 `demo.py`。
 - 装置侧的**能量输入接口**（装置自己吃掉的那部分电，即回环功率/厂用电）已经接上：`sites.RECIRC_AT_FLAT_TOP` 给每台装置一个平顶工况比例（托卡马克 6.0%、仿星器 5.0%、FRC 7.0%），再由 `PHASE_RECIRC_FACTOR` 按运行阶段缩放（平顶 1.0、爬升 1.7、下降 1.4、冷却 0.5、待机 0.35、结束 0），于是“毛电 − 厂用 − 输配损耗 = 上网”。为了不动团队既定的分站并网系数，`station_grid_factor = net_fraction /(1 − 平顶比例)`，平顶工况下净出力与旧口径逐位一致；也因为这个约束，回环比例只能取 5–7%（真实装置通常在 10–25%），这是**刻意让位**给原有口径的结果，不是物理取值。响应里 `stations[].aux_mw`、`stations[].gross_mw`、`stations[].phase`、`balance.totals.aux_mw`、`devices[].phase` 都是新字段；`/energy` 的净出力单元格下方显示“厂用 x.xx”，悬停可看到毛电 = 厂用 + 输配 + 上网的对账式说明。
 
 ### 与其他模块的接口联动
@@ -171,8 +179,10 @@ Invoke-RestMethod $device
 - **能源事件 → AI Mission**：能源侧注入扰动成功、或某站站级告警等级变化时，会记入能源侧事件日志（`runtime._event_log`，`GET /api/energy/events` 可读）；若此刻全系统演示（`/api/demo`）正在运行，同一条消息还会以 `actor="能源子 Agent"` 写入 `demo.run.events`，`/mission` 的“装置事件 / 决策回放”会按装置筛选后显示，并带上当时的遥测快照。没有活跃演示时只进能源侧日志，不打扰 Mission。
 - **能源“装置跳机” → 装置状态**：`POST /api/inject` 的 `device_trip` 会在数字孪生 `DeviceState` 上打一个带到期时间的 `external_fault` 标记。故障期间 `digital_twin.snapshot()` 的 `gross_electric_mwe` 被压到 0、`telemetry_device()` 的 `phase` 为 `protected`、`demo.fault` 为真，于是 `/mission` 的磁体/安全子 Agent 显示故障信号、直流侧读数为 0，`/digital-twin` 也看到保护态；到期后 snapshot 自动清除标记，与能源侧事件过期同一时刻恢复。这是能源侧与装置侧在“输入/输出接口”之外的第三个共享状态点。
 - **全系统演示会话**：`/api/network` 的 `balance.demo` 暴露当前 `run_id / active / elapsed_seconds`，`/energy` 顶部有“系统演示 · 运行中 / 未启动”的胶囊（点击去首页）。`/api/demo/{run_id}/stop` 会调用 `energy.runtime.clear_events()` 并清除所有 `external_fault`，避免演示停止后能源侧注入还在跑。
-- **首页净出力同口径**：`backend/demo.py` 的 `grid.generation_mw` 优先取能源侧十站并网净出力合计（`grid.net_basis="energy"`），取不到时才退回旧的“毛电 × 0.90”估算（`net_basis="estimate"`）；预设需求同样按该净出力 × 0.95 计算。首页说明文案随 `net_basis` 切换为“净出力与能源中枢同口径”。
-- **站数切换**：`/energy` 顶部“显示站数”可在 5–10 之间切换，前端按 `/api/network?stations=N` 返回的站点集合渲染表格与指标（频率仍为全网频率），便于演示未来 5–10 站规模的聚变电站网络。
+- **首页净出力同口径**：`backend/demo.py` 的 `grid.generation_mw` 优先取能源侧六站并网净出力合计（`grid.net_basis="energy"`），取不到时才退回旧的“毛电 × 0.90”估算（`net_basis="estimate"`）；预设需求同样按该净出力 × 0.95 计算。首页说明文案随 `net_basis` 切换为“净出力与能源中枢同口径”。
+- **站数切换**：`/energy` 顶部“显示站数”可在 5–6 之间切换，前端按 `/api/network?stations=N` 返回的站点集合渲染表格与指标（频率仍为全网频率），用于对比“少建一座站”对潮流与缺口的影响。
+- **演示归零**：`/energy` 顶部“演示归零”按钮调用 `POST /api/energy/reset-demo`（`agent.reset_demo()`），清空运行态事件、自动切负荷、待批准需求、异常上报与外部故障标记，四台装置参数回默认基线，SOC 回 0.9 并重新计时，适合答辩时多轮反复演示。
+- **储能回充口径**：缺口消失后按额定放电功率的一半（`CHARGE_POWER_FRACTION = 0.5`）、回充效率 0.93 回充，每拍增量 = `功率 × 0.5 × 0.93 × (0.5 / 3600) / 容量`（容量取当前档位，默认 `demo30`）。SOC 从初值 0.9 回满到 1.0 约需 390 秒（6.5 分钟）；2 分钟演示期 SOC 通常停在 91%–96% 的爬升段，不会出现“稳定在 100% 附近”。具体值读 `health.soc_charge_eta_seconds`。
 - **分层 Agent 与两类测试事件**（`/energy` 顶部“分层 Agent · 站控台”面板）：统筹 Agent 下方分列托卡马克/仿星器/场反位形/储能/频率与网架子 Agent；站控台按站切换，展示 `/api/network` 的净出力、负荷、SOC、自动切负荷等，并可直接修改该站聚变装置的 `te/ti/ne`。类型①需求经 `POST /api/energy/request` 生成 A/B/C 三方案（均限制在相对基线 +50% 的安全包络内），批准后经 `PATCH /api/digital-twin/devices/{id}/inputs` 真正调参；类型②异常用自由 JSON 提交到 `POST /api/energy/signal`（`device.inputs` / `device.fault`（instability、wall_damage、disruption）/ `load` / `line` / `storage` 可任选），偏离基线 ≥20% 主动汇报并给出可批准方案（`POST /api/energy/advisory/{id}/approve` 或 `/dismiss`），≥50% 或超过硬上限时先斩后奏：装置参数回退到注入前基线，或对该站自动切负荷 30%（随异常结束自动恢复负荷），并在快照中以 `shed_ratio` 体现。
 - **未挂接装置**：数字孪生允许 `POST /api/digital-twin/devices` 注册新装置，但 `sites.STATIONS` 只映射固定的四台；新装置若未挂接站点，会出现在 `/api/network` 的 `unassigned_devices` 与 `/energy` 表头注记里，不再被静默丢弃（暂不自动分配站点）。
 
@@ -180,9 +190,9 @@ Invoke-RestMethod $device
 
 - 频率与惯量是**单区域摆动方程**，不是完整的多机系统：一次调频为 5% 调差的一阶惯性，储能快速频率响应 2% 调差、0.1 s 时间常数，二次调频为频率偏差积分（上限约 0.6 MW）；不建模机组间振荡、保护配合与低频减载的实际动作。惯量只取在线机组 + 上级电网等值，上级按**异步互联**处理，不提供惯量。
 - 潮流是迭代直流近似：只算有功、不计网损与电压，支路电抗为相对值；线路容量只用于标记过载，不反过来触发切负荷。迭代次数与残差都返回给前端，收敛性可当场核对。
-- 十座电站全部是合成数据，无真实站址与实测负荷；`grid.GEO` 为归一化示意坐标，`/network` 前端另用经纬度表落到真实边界。
+- 六座电站全部是合成数据，无真实站址与实测负荷；`grid.GEO` 为归一化示意坐标，`/network` 前端另用经纬度表落到真实边界。
 - 储能是演示级铭牌：功率 = 负荷 30%，容量按档位折算（默认 30 分钟，可切 2 小时）；回充按额定功率的一半、0.93 效率计算，不建模循环寿命、爬坡与温升。
-- 注入控制：同站同类事件直接替换，活跃事件最多 3 个（超出 409）；`load_surge` 与 `line_limit` 的幅值取同类事件最大值，不做累乘，避免连点把负荷叠成 2.25 倍。
+- 注入控制：同站同类事件直接替换，同站不同类事件（如负荷突增 + 线路降额）可并存并叠加；全网活跃事件最多 3 个（超出 409）；`load_surge` 与 `line_limit` 的幅值取同类事件最大值，不做累乘，避免连点把负荷叠成 2.25 倍。站控台会在该站行提示“该站当前叠加 N 个事件”。
 - 能源侧读取装置出力走数字孪生的阶段感知快照，因此装置保护、停机与全系统演示故障会真实反映为净出力归零；未启动演示时托卡马克净出力为 0，属预期行为。
 - 装置侧动作只出建议：`level ≥ 1` 时 `actions` 记录建议与是否需确认，不调用 `PATCH /inputs`；前端只展示建议，不自动执行。
 - `/api/plan` 是**只读**的三段式方案，刻意没有 `/api/plan/apply`：切负荷与停机仍需人工确认，接口本身不提供执行入口（类型①的调参走 `/api/energy/request` 人工批准路径；类型②的先斩后奏只自动执行“回退至安全限值 / 本站切负荷 30%”两种预设动作）。
@@ -207,6 +217,7 @@ backend/energy/runtime.py 电站运行态、平衡循环、储能档位与快照
 backend/energy/agent.py   能源侧 Agent（分层状态、需求三方案、异常侦测与先斩后奏）
 backend/energy/routes.py 能源侧接口与页面路由
 scripts/demo_selfcheck.py 量化自检：告警时延、储能顶、频率跌落、恢复
+scripts/energy_balance_probe.py 打印 health 同源实测数字（当前工况 + 参考工况弃电/最高负载/SOC 回满时间）
 docs/architecture.svg   分层架构图（装置→站→网架→判定→动作→呈现）
 web/index.html       首页与功能导航
 web/mission.html     AI Mission 页面

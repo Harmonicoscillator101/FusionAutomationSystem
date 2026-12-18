@@ -6,7 +6,7 @@
   <title>Energy Nexus · 聚变能源网络</title>
   <link rel="stylesheet" href="/static/base.css">
   <link rel="stylesheet" href="/static/tech.css">
-  <link rel="stylesheet" href="/static/energy/page.css?v=20261218b">
+  <link rel="stylesheet" href="/static/energy/page.css?v=20261218c">
 </head>
 <body data-fx="on">
   <div class="fx-layer" aria-hidden="true"><div class="fx-grid"></div><div class="fx-glow"></div></div>
@@ -27,7 +27,7 @@
         <div class="live"><i></i><span>TELEMETRY</span></div>
         <dl>
           <dt>刷新</dt><dd>500 ms</dd>
-          <dt>站点</dt><dd id="rail-stations">10</dd>
+          <dt>站点</dt><dd id="rail-stations">6</dd>
           <dt>时钟</dt><dd><span id="rail-clock">--:--:--</span><button id="clock-toggle" class="clock-btn" type="button" aria-pressed="false">演示</button></dd>
           <dt>链路</dt><dd id="rail-link">连接中</dd>
         </dl>
@@ -58,6 +58,7 @@
             <a class="chip chip-link" id="demo-chip" href="/" title="跳转到总览页启动 / 结束全系统演示">系统演示 · 未启动</a>
             <span class="chip">tick 0.5 s</span>
             <button id="storage-toggle" class="ghost-btn" type="button" title="切换储能时长档位：30 分钟演示档 / 2 小时工程档">储能 · 30 分钟</button>
+            <button id="reset-demo" class="ghost-btn" type="button" title="清空事件、自动切负荷、待批准需求与异常上报；装置参数回默认基线，SOC 回 0.9，演示重新计时">演示归零</button>
           </div>
         </div>
 
@@ -81,7 +82,7 @@
             <div class="panel-head">
               <h2>站级供需</h2>
               <label class="only-alarm"><input id="only-alarm" type="checkbox"> 只看告警站</label>
-              <span id="table-note">10 个电站 · MW</span>
+              <span id="table-note">6 个电站 · MW</span>
             </div>
             <div class="table-scroll">
               <table>
@@ -197,7 +198,8 @@
                 <div id="signal-result" class="agent-report">暂无异常上报。</div>
               </div>
             </div>
-            <p class="agent-threshold" id="agent-threshold-note">两级阈值（均相对注入前基线）：第一级为任一参数偏离 ≥20% / 负荷≥1.2 倍 / 线路降额≥20% / 站级一级，Agent 主动汇报并等待确认；第二级为偏离 ≥50% 或超硬上限（te&gt;40 / ti&gt;40 / ne&gt;25）/ 负荷≥1.5 倍 / 线路降额≥50% / 站级二级，Agent 先斩后奏：装置参数回退到注入前基线、或自动切负荷 30%（异常结束后自动恢复负荷），事后补报。</p>
+            <p class="agent-threshold" id="agent-threshold-note">两级阈值（均相对注入前基线）：第一级为任一参数偏离 ≥20%（含边界，浮点容差 1e-9，如 te 8→9.6 恰 +20% 即判第一级）/ 负荷≥1.2 倍 / 线路降额≥20% / 站级一级，Agent 主动汇报并等待确认；第二级为偏离 ≥50%（含边界）或超硬上限（te&gt;40 / ti&gt;40 / ne&gt;25）/ 负荷≥1.5 倍 / 线路降额≥50% / 站级二级，Agent 先斩后奏：装置参数回退到注入前基线、或自动切负荷 30%（异常结束后自动恢复负荷），事后补报。</p>
+            <p class="agent-threshold">事件规则：同站同类事件互相替换，同站不同类事件（如负荷突增 + 线路降额）可并存并叠加；全网同时最多 3 个活跃注入事件。待批准需求同一时刻只保留 1 条；等待批准期间若装置参数被别的操作修改，批准时基线校验会作废该需求并提示重新提交。</p>
           </section>
 
           <section class="panel plan-card" aria-label="三段式处置方案">
@@ -227,6 +229,6 @@
       </main>
     </div>
   </div>
-  <script type="module" src="/static/energy/page.js?v=20261218b"></script>
+  <script type="module" src="/static/energy/page.js?v=20261218c"></script>
 </body>
 </html>

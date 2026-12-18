@@ -22,7 +22,7 @@ from .balance import (
 )
 from .events import EVENT_LABELS, InjectedEvent, generation_factor, load_factor, net_factor, storage_available
 from . import frequency, grid
-from .sites import STATIONS, station_aux_mw, station_net_mw
+from .sites import STATIONS, station_aux_mw, station_by_id, station_net_mw
 
 
 TICK_SECONDS = 0.5
@@ -430,6 +430,146 @@ def snapshot() -> dict:
             },
             "pool": settled["pool"],
         }
+
+
+def _node_label(node_id: str) -> str:
+    if node_id == grid.POOL_ID:
+        return "上级电网"
+    try:
+        return station_by_id(node_id).city
+    except KeyError:
+        return node_id
+
+
+def _design_gross_mw(uniform_dt: bool = False) -> dict[str, float]:
+    """四台聚变装置的设计毛电。
+
+    ``uniform_dt=False``：各装置按自己的出厂默认参数（tokamak-02 是 D–³He 10/35/16 → 0.039 MW）；
+    ``uniform_dt=True``：四台统一按 D–T 基准工况 8/15/12（两台托卡马克各 0.802 MW）。
+    """
+
+    from .. import digital_twin
+    from ..plasma import PlasmaInputs, calculate_outputs, equilibrium_volumes
+
+    gross: dict[str, float] = {}
+    for device_id, meta in digital_twin.DEVICES.items():
+        model = meta.get("model")
+        defaults = meta.get("defaults")
+        if not model or not defaults:
+            continue
+        params = {"fuel": "dt", "te": 8.0, "ti": 15.0, "ne": 12.0} if uniform_dt else defaults
+        outputs = calculate_outputs(PlasmaInputs.model_validate(params), equilibrium_volumes(model))
+        gross[device_id] = round(outputs["gross_electric_mwe"], 4)
+    return gross
+
+
+def _settle_lines(net_by_station: dict[str, float], demand_by_station: dict[str, float]) -> tuple[dict, dict]:
+    settled = grid.settle(grid.injections_from(net_by_station, demand_by_station))
+    top = max(settled["lines"], key=lambda item: item["loading"])
+    return settled, {
+        "max_loading": top["loading"],
+        "max_loading_line": f"{_node_label(top['a'])}—{_node_label(top['b'])}",
+        "max_loading_pair": [top["a"], top["b"]],
+    }
+
+
+def health() -> dict:
+    """由代码实时算出的关键数字，供文档、答辩与 /api/energy/agent 自报引用。
+
+    以前说明文档里的“弃电约 0.71 MW”“最高负载是深圳受电通道”是手写的，
+    站点缩为六站后没有同步；这里把同一口径的实测值直接暴露出来，避免再漂移。
+    """
+
+    snap = snapshot()
+    rows = snap.get("stations", [])
+    result: dict = {
+        "basis": "当前运行态：各装置实时毛电与阶段、各城市当前负荷、当前生效的注入事件",
+        "storage_profile": snap.get("storage_profile", {}).get("profile"),
+    }
+    if rows:
+        net_by = {row["id"]: row["net_mw"] for row in rows}
+        demand_by = {row["id"]: row["demand_mw"] for row in rows}
+        settled, line_info = _settle_lines(net_by, demand_by)
+        result.update({
+            "curtailed_mw": settled["curtailed_mw"],
+            "unmet_mw": settled["unmet_total_mw"],
+            "max_loading": line_info["max_loading"],
+            "max_loading_line": line_info["max_loading_line"],
+            "max_loading_pair": line_info["max_loading_pair"],
+        })
+        storage_rows = [row for row in rows if row.get("storage_energy_mwh", 0) > 0]
+        if storage_rows:
+            worst = min(storage_rows, key=lambda row: row["soc"])
+            soc = float(worst["soc"])
+            gain_per_tick = (
+                float(worst["storage_power_mw"]) * CHARGE_POWER_FRACTION * CHARGE_EFFICIENCY
+                * (TICK_SECONDS / 3600.0) / float(worst["storage_energy_mwh"])
+            )
+            eta = round((1.0 - soc) / gain_per_tick * TICK_SECONDS, 1) if soc < 1.0 and gain_per_tick > 0 else 0.0
+            result.update({
+                "soc_min": soc,
+                "soc_min_station": worst["id"],
+                "soc_min_city": worst["city"],
+                "soc_charge_gain_per_tick": round(gain_per_tick, 6),
+                "soc_charge_eta_seconds": eta,
+                "charge_basis": "SOC 从当前值起按额定放电功率的 50%、回充效率 0.93 回充至 100% 的线性外推（仅当该站储能未退出运行）",
+            })
+    # 设计工况（参考工况）：四台装置平顶出力、无注入事件，负荷分别取日周期谷时与峰时
+    try:
+        def _reference_for(uniform_dt: bool) -> dict:
+            gross = _design_gross_mw(uniform_dt)
+            phases = {device_id: "flat_top" for device_id in gross}
+            ref_net = {station.id: station_net_mw(station, gross, phases) for station in STATIONS}
+
+            def _eval(elapsed_seconds: float) -> dict:
+                demand = {station.id: city_load_mw(station.city_load_mw, elapsed_seconds) for station in STATIONS}
+                settled, line_info = _settle_lines(ref_net, demand)
+                return {
+                    "curtailed_mw": settled["curtailed_mw"],
+                    "unmet_mw": settled["unmet_total_mw"],
+                    "max_loading": line_info["max_loading"],
+                    "max_loading_line": line_info["max_loading_line"],
+                }
+
+            return {
+                "design_gross_mw": gross,
+                "design_net_mw": ref_net,
+                "load_valley_elapsed_0": _eval(0.0),
+                "load_peak_elapsed_21600": _eval(21600.0),
+            }
+
+        default_ref = _reference_for(False)
+        uniform_ref = _reference_for(True)
+        result["reference"] = {
+            "definition": (
+                "参考工况：四台装置平顶(flat_top)出力并网、无注入事件；负荷取日周期谷时(elapsed=0 s)与峰时(elapsed=21600 s)。"
+                "default_design = 各装置出厂默认参数（tokamak-02 为 D–³He 10/35/16 → 0.039 MW）；"
+                "uniform_dt = 四台统一按 D–T 基准工况 8/15/12（两台托卡马克各 0.802 MW）"
+            ),
+            "default_design": default_ref,
+            "uniform_dt": uniform_ref,
+        }
+    except Exception as exc:  # noqa: BLE001 - 健康字段失败不应拖垮主接口
+        result["reference"] = {"error": str(exc)}
+    return result
+
+
+def reset_demo() -> dict:
+    """演示归零：清事件日志 / 自动切负荷 / 运行态，SOC 回到 0.9，下一个 tick 重新计时。"""
+
+    global _started, _frequency, _online_gross, _storage_headroom_mw
+    with _lock:
+        _runtimes.clear()
+        _events.clear()
+        _event_log.clear()
+        _auto_shed.clear()
+        _auto_shed_until.clear()
+        _started = None
+        _frequency = frequency.FrequencyState()
+        _rocof_history.clear()
+        _online_gross = {}
+        _storage_headroom_mw = 0.0
+    return {"status": "reset", "message": "演示运行态已归零：事件、自动切负荷、SOC（回到 0.9）与运行计时全部重置。"}
 
 
 def _tick_once() -> None:
