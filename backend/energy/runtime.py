@@ -596,9 +596,16 @@ def set_auto_shed(station_id: str, ratio: float, duration_seconds: float | None 
             _auto_shed.pop(station_id, None)
             _auto_shed_until.pop(station_id, None)
         else:
-            _auto_shed[station_id] = ratio
+            now = monotonic()
             span = 30.0 if duration_seconds is None else max(1.0, float(duration_seconds))
-            _auto_shed_until[station_id] = monotonic() + span
+            until = now + span
+            existing_until = _auto_shed_until.get(station_id)
+            if station_id in _auto_shed and existing_until is not None and existing_until > now:
+                # 已有生效中的切负荷：不因后续较短/较轻的方案提前恢复负荷或降低切负荷比例
+                ratio = max(_auto_shed[station_id], ratio)
+                until = max(existing_until, until)
+            _auto_shed[station_id] = ratio
+            _auto_shed_until[station_id] = until
         return ratio
 
 

@@ -1124,12 +1124,16 @@ function renderConsole() {
   }
   if (form.dataset.device !== dev.id) {
     form.dataset.device = dev.id;
+    form.dataset.dirty = "0";
     form.innerHTML = `<span>${esc(dev.id)}（${esc(dev.type)} · ${esc(dev.phase)} · 毛电 ${fixed(dev.gross_mw)} MW）</span>
       <label>te<input id="console-te" type="number" step="0.1" min="2" max="80" value="${dev.inputs.te}"></label>
       <label>ti<input id="console-ti" type="number" step="0.1" min="2" max="80" value="${dev.inputs.ti}"></label>
       <label>ne<input id="console-ne" type="number" step="0.1" min="2" max="30" value="${dev.inputs.ne}"></label>
       <button id="console-apply" type="button">应用参数</button>
       <span id="console-feedback"></span>`;
+    ["console-te", "console-ti", "console-ne"].forEach((id) => {
+      $(id).addEventListener("input", () => { form.dataset.dirty = "1"; });
+    });
     $("console-apply").addEventListener("click", async () => {
       try {
         const body = {
@@ -1140,6 +1144,7 @@ function renderConsole() {
         const result = await request(`/api/digital-twin/devices/${dev.id}/inputs`, {
           method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
         });
+        form.dataset.dirty = "0";
         $("console-feedback").textContent = `已应用，毛电 ${fixed(result.outputs.gross_electric_mwe)} MW`;
         refreshAgent();
         refresh();
@@ -1149,9 +1154,12 @@ function renderConsole() {
     });
   } else {
     form.querySelector("span").textContent = `${dev.id}（${dev.type} · ${dev.phase} · 毛电 ${fixed(dev.gross_mw)} MW）`;
-    if (document.activeElement !== $("console-te")) $("console-te").value = dev.inputs.te;
-    if (document.activeElement !== $("console-ti")) $("console-ti").value = dev.inputs.ti;
-    if (document.activeElement !== $("console-ne")) $("console-ne").value = dev.inputs.ne;
+    const editing = form.contains(document.activeElement);
+    if (form.dataset.dirty !== "1" && !editing) {
+      $("console-te").value = dev.inputs.te;
+      $("console-ti").value = dev.inputs.ti;
+      $("console-ne").value = dev.inputs.ne;
+    }
   }
 }
 

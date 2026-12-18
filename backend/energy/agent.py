@@ -384,6 +384,7 @@ def submit_signal(payload: dict) -> dict:
                 if suggested is None:
                     suggested = {
                         "type": "revert_device", "device_id": device_id, "changes": revert,
+                        "observed": {key: cleaned[key] for key in revert},
                         "label": f"批准回退 {device_id} 到注入前基线",
                     }
             else:
@@ -579,6 +580,27 @@ def approve_advisory(advisory_id: str) -> dict:
             result = dict(item)
         raise ValueError("该异常已结束，方案已失效，未执行任何动作")
     if action["type"] == "revert_device":
+        current_inputs = _read_device(action["device_id"])["inputs"]
+        observed = action.get("observed") or {}
+
+        def _same_value(key: str, left, right) -> bool:
+            if key == "fuel":
+                return str(left) == str(right)
+            try:
+                return abs(float(left) - float(right)) < 1e-6
+            except (TypeError, ValueError):
+                return False
+
+        if any(not _same_value(key, current_inputs.get(key), value) for key, value in observed.items()):
+            with _lock:
+                item["resolution"] = "superseded"
+                item["resolution_note"] = "装置参数已被其他操作修改，本方案不再适用，未执行任何动作。"
+            raise ValueError("装置参数已被其他操作修改，该方案不再适用")
+        if all(_same_value(key, current_inputs.get(key), value) for key, value in action["changes"].items()):
+            with _lock:
+                item["resolution"] = "approved"
+                item["resolution_note"] = "当前参数已回到基线，无需重复回退。"
+            return {"status": "approved", "message": item["resolution_note"], "advisory": dict(item)}
         before = _read_device(action["device_id"])["gross_mw"]
         snapshot = patch_device_inputs(action["device_id"], action["changes"])
         after = round(snapshot["outputs"]["gross_electric_mwe"], 4)
@@ -588,10 +610,15 @@ def approve_advisory(advisory_id: str) -> dict:
         )
     elif action["type"] == "auto_shed":
         city = station_by_id(action["station_id"]).city
-        ratio = runtime.set_auto_shed(action["station_id"], action["ratio"], action["duration_seconds"])
+        expires_at = action.get("expires_at")
+        remaining = (
+            max(1.0, round(float(expires_at) - time.monotonic(), 2))
+            if expires_at is not None else float(action["duration_seconds"])
+        )
+        ratio = runtime.set_auto_shed(action["station_id"], action["ratio"], remaining)
         message = (
             f"已按人类批准对 {city} 切负荷 {int(ratio * 100)}%，"
-            f"{action['duration_seconds']:g} 秒后自动恢复负荷。"
+            f"{remaining:g} 秒后随原异常结束自动恢复负荷。"
         )
     else:
         raise ValueError(f"未知方案类型 {action['type']}")
