@@ -436,11 +436,16 @@ function updateChartNote() {
   const now = Date.now();
   const over = axisScale.left > PRESET_MAX_MW + 0.001;
   const cap = over ? " · 已超出预设上限，临时扩展至 8 MW" : "";
+  const peakGap = Math.max(0, ...history);
+  const peakDischarge = Math.max(0, ...dischargeHistory);
+  const coverage = peakGap > 0.01
+    ? ` · 储能覆盖率 ${Math.min(100, Math.round(peakDischarge / peakGap * 100))}%（左轴缺口 / 右轴放电）`
+    : " · 左轴缺口 / 右轴储能放电";
   if (axisNotice && now < axisNotice.until) {
-    note.textContent = `已自动切换量程 · 0–${axisScale.left.toFixed(1)} MW${cap}`;
+    note.textContent = `已自动切换量程 · 0–${axisScale.left.toFixed(1)} MW${cap}${coverage}`;
     note.classList.add("is-fresh");
   } else {
-    note.textContent = `每 500 ms 更新 · 量程 0–${axisScale.left.toFixed(1)} MW${cap}`;
+    note.textContent = `每 500 ms 更新 · 量程 0–${axisScale.left.toFixed(1)} MW${cap}${coverage}`;
     note.classList.remove("is-fresh");
   }
 }
@@ -829,11 +834,6 @@ async function refresh() {
     while (dischargeHistory.length > HISTORY_SECONDS * 2) dischargeHistory.shift();
     while (socHistory.length > HISTORY_SECONDS * 2) socHistory.shift();
     while (freqHistory.length > HISTORY_SECONDS * 2) freqHistory.shift();
-    const peakGap = Math.max(0, ...history);
-    const peakDischarge = Math.max(0, ...dischargeHistory);
-    $("chart-note").textContent = peakGap > 0.01
-      ? `每 500 ms 更新 · 储能覆盖率 ${Math.min(100, Math.round(peakDischarge / peakGap * 100))}%（左轴缺口 / 右轴放电）`
-      : "每 500 ms 更新 · 左轴缺口 / 右轴储能放电";
     scheduleChart();
     renderEvents(balance.stations);
     $("conn-status").textContent = "已连接 · 500 ms";
@@ -1330,6 +1330,8 @@ $("signal-result").addEventListener("click", async (event) => {
     await refreshAgent();
     refresh();
   } catch (error) {
+    lastSignalReport = null;
+    await refreshAgent();
     $("signal-result").insertAdjacentHTML("beforeend", `<div class="sev-critical">操作失败：${esc(error.message)}</div>`);
   }
 });

@@ -257,14 +257,53 @@ def submit_signal(payload: dict) -> dict:
     applied: dict = {}
     now = time.monotonic()
     shed_seconds: float = 30.0
-    device_block = payload.get("device")
+    raw_device = payload.get("device")
+    fault_block = raw_device if isinstance(raw_device, dict) and (raw_device.get("fault") or raw_device.get("anomaly")) else None
+    if fault_block:
+        device_id = str(fault_block.get("id") or payload.get("device_id") or "")
+        if not device_id or device_id not in DEVICES:
+            raise ValueError(f"未知装置 {device_id or '（空）'}")
+        duration = _safe_duration(fault_block.get("duration_seconds"), 20.0)
+        shed_seconds = duration
+        fault_raw = str(fault_block.get("fault") or fault_block.get("anomaly"))
+        label = {
+            "instability": "等离子体流体不稳定性",
+            "wall_damage": "壁面破裂损坏",
+            "disruption": "等离子体破裂",
+        }.get(fault_raw, fault_raw)
+        station_id = _device_station(device_id)
+        before = _read_device(device_id)
+        digital_twin.set_external_fault(device_id, f"异常：{label}", now + duration, station_id=station_id)
+        time.sleep(0.6)
+        after = _read_device(device_id)
+        applied["device"] = {
+            "id": device_id, "station": station_id, "fault": fault_raw, "label": label,
+            "duration_seconds": duration, "gross_before_mw": before["gross_mw"], "gross_after_mw": after["gross_mw"],
+        }
+        findings.append({
+            "severity": "critical",
+            "title": f"装置 {device_id} 检测到{label}",
+            "detail": f"异常越过第二阈值，装置立即停机隔离 {duration:g} 秒；毛电 {before['gross_mw']} → {after['gross_mw']} MW。",
+            "suggestion": f"已先斩后奏：{device_id} 保护性停机隔离 {duration:g} 秒，到期自动恢复；期间监视所在站缺口与频率，事后人工复核。",
+        })
+        autonomous.append({
+            "action": "装置保护性停机隔离",
+            "detail": f"已先斩后奏：{device_id} 因{label}停机隔离 {duration:g} 秒，毛电 {before['gross_mw']} → {after['gross_mw']} MW，事后补报。",
+        })
+    device_block = None if fault_block else payload.get("device")
     if isinstance(device_block, dict):
         device_id = str(device_block.get("id") or payload.get("device_id") or "")
         changes = device_block.get("inputs") or device_block.get("params") or {}
         if not device_id or not isinstance(changes, dict) or not changes:
-            raise ValueError("device 需要 {\"id\": \"...\", \"inputs\": {\"te\": ...}}")
+            raise ValueError("device 需要 {\"id\": \"...\", \"inputs\": {\"te\": ...}}，或用 {\"id\":\"...\",\"fault\":\"wall_damage\"} 模拟装置故障")
         if device_id not in DEVICES:
             raise ValueError(f"未知装置 {device_id}")
+        unknown = [key for key in changes if key not in ("te", "ti", "ne", "fuel")]
+        if unknown:
+            raise ValueError(
+                f"device.inputs 不支持参数 {', '.join(unknown)}；可调参数为 te / ti / ne / fuel；"
+                "模拟流体不稳定性或壁面破裂请用 device.fault（instability / wall_damage / disruption）"
+            )
         before = _read_device(device_id)
         cleaned = {key: changes[key] for key in ("te", "ti", "ne", "fuel") if key in changes}
         try:
@@ -397,7 +436,7 @@ def submit_signal(payload: dict) -> dict:
                     if suggested is None:
                         suggested = {
                             "type": "auto_shed", "station_id": station_id, "ratio": 0.20,
-                            "duration_seconds": duration,
+                            "duration_seconds": duration, "expires_at": now + duration,
                             "label": f"批准对 {station.city} 切负荷 20%",
                         }
                 else:
@@ -438,7 +477,7 @@ def submit_signal(payload: dict) -> dict:
                 if suggested is None:
                     suggested = {
                         "type": "auto_shed", "station_id": station_id, "ratio": 0.15,
-                        "duration_seconds": duration,
+                        "duration_seconds": duration, "expires_at": now + duration,
                         "label": f"批准对 {station.city} 切负荷 15%",
                     }
             else:
@@ -487,7 +526,7 @@ def submit_signal(payload: dict) -> dict:
             if suggested is None and station_id not in runtime.auto_shed_state():
                 suggested = {
                     "type": "auto_shed", "station_id": station_id, "ratio": 0.15,
-                    "duration_seconds": shed_seconds,
+                    "duration_seconds": shed_seconds, "expires_at": now + shed_seconds,
                     "label": f"批准对 {row['city']} 切负荷 15%",
                 }
     has_critical = any(item["severity"] == "critical" for item in findings)
@@ -533,6 +572,12 @@ def approve_advisory(advisory_id: str) -> dict:
         action = dict(item.get("suggested_action") or {})
     if not action:
         raise ValueError("该异常没有等待批准的可执行方案")
+    if action.get("expires_at") is not None and time.monotonic() > float(action["expires_at"]):
+        with _lock:
+            item["resolution"] = "expired"
+            item["resolution_note"] = "异常已结束，该方案已失效，未执行任何动作。"
+            result = dict(item)
+        raise ValueError("该异常已结束，方案已失效，未执行任何动作")
     if action["type"] == "revert_device":
         before = _read_device(action["device_id"])["gross_mw"]
         snapshot = patch_device_inputs(action["device_id"], action["changes"])
@@ -581,9 +626,15 @@ def agent_state() -> dict:
     level_by_station = {row["id"]: row["level"] for row in stations}
     devices = _all_devices()
     with _lock:
+        wall_now = time.monotonic()
+        for row in _advisories:
+            action = row.get("suggested_action") or {}
+            if not row.get("resolution") and action.get("expires_at") is not None and wall_now > float(action["expires_at"]):
+                row["resolution"] = "expired"
+                row["resolution_note"] = "异常已结束，该方案已失效，未执行任何动作。"
         pending = dict(_pending) if _pending else None
         last_result = dict(_last_result) if _last_result else None
-        advisories = list(_advisories[-5:])
+        advisories = [dict(item) for item in _advisories[-5:]]
     children = []
     type_meta = [
         ("tokamak", "托卡马克装置 Agent", "监视 毛电 / 等离子体阶段 / te·ti·ne 偏离"),

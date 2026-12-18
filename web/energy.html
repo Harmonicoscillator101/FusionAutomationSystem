@@ -6,7 +6,7 @@
   <title>Energy Nexus · 聚变能源网络</title>
   <link rel="stylesheet" href="/static/base.css">
   <link rel="stylesheet" href="/static/tech.css">
-  <link rel="stylesheet" href="/static/energy/page.css">
+  <link rel="stylesheet" href="/static/energy/page.css?v=20261218">
 </head>
 <body data-fx="on">
   <div class="fx-layer" aria-hidden="true"><div class="fx-grid"></div><div class="fx-glow"></div></div>
@@ -193,6 +193,7 @@
               <div class="console-box">
                 <h3>异常参数（自由 JSON）</h3>
                 <textarea id="signal-json" rows="5" spellcheck="false">{"device":{"id":"stellarator-01","inputs":{"te":22,"ti":26}},"load":{"station":"station-03","multiplier":1.4,"duration_seconds":20}}</textarea>
+                <p class="agent-threshold">支持键：device.inputs（te/ti/ne/fuel）、device.fault（instability / wall_damage / disruption）、device.duration_seconds、load、line、storage，可任意组合。</p>
                 <button id="signal-submit" type="button">提交异常参数</button>
                 <div id="signal-result" class="agent-report">暂无异常上报。</div>
               </div>
@@ -220,13 +221,13 @@
                 <ul></ul>
               </article>
             </div>
-            <p class="plan-policy">只出方案不自动执行：切负荷与停机仍需人工确认。</p>
+            <p class="plan-policy">三段式方案本身只读、不自动执行；但 Agent 在异常越过二级阈值时会先斩后奏（自动切负荷 30% 或回退装置参数，异常结束自动恢复），装置停机仍需人工确认。</p>
           </section>
         </div>
         <p class="foot-note">数据为演示仿真：储能按“合同负荷 30% 功率”配置，能量按档位折算（30 分钟演示档 / 2 小时工程档），回充取额定功率一半、效率 0.93。频率为单区域摆动方程（等效惯量 + 一次调频 + 储能快速频率响应 + 二次调频）的演示级解算。</p>
       </main>
     </div>
   </div>
-  <script type="module" src="/static/energy/page.js"></script>
+  <script type="module" src="/static/energy/page.js?v=20261218"></script>
 </body>
 </html>
