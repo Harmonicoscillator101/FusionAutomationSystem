@@ -33,7 +33,7 @@
           <option value="manual">手动输入</option>
         </select></label>
         <label id="demand-input-label" for="demand-input" hidden>用电需求（MW）
-          <input id="demand-input" type="number" min="0" step="any" inputmode="decimal" required>
+          <input id="demand-input" type="number" min="0" max="1000" step="any" inputmode="decimal" required>
         </label>
         <button id="demo-apply-demand" type="button" hidden disabled>更新需求</button>
         <p id="demand-hint" class="demo-note">预设取演示启动时预计总净出力的 95%。</p>

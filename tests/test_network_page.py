@@ -42,6 +42,11 @@ class NetworkPageTest(unittest.TestCase):
         self.assertIn('fetch("/api/demo/supply"', script)
         self.assertIn("虚拟并网点", (ROOT / "web" / "network.html").read_text(encoding="utf-8"))
 
+    def test_energy_and_network_templates_stay_in_sync(self) -> None:
+        energy = (ROOT / "web" / "energy.html").read_bytes()
+        network = (ROOT / "web" / "network.html").read_bytes()
+        self.assertEqual(energy, network)
+
     def test_china_outline_asset_is_bundled(self) -> None:
         geo = ROOT / "web" / "static" / "geo" / "china.js"
         self.assertTrue(geo.exists())

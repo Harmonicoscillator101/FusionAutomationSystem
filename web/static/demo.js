@@ -111,7 +111,7 @@ function renderDemandSettings(snapshot, pending) {
   controls.demand.disabled = pending;
   element("demand-hint").textContent = !snapshot.active && !manual ?
     `预设 ${power(snapshot.preset_demand_mw)}，取当前装置预计净出力的 95%（托卡马克按平顶估算）。` :
-    manual ? "手动需求以 MW 输入。" : "更新预设时，取当时总净出力的 95%。";
+    manual ? "手动需求以 MW 输入，范围 0–1000 MW。" : "更新预设时，取当时总净出力的 95%。";
 }
 
 function render(snapshot, pending) {
@@ -153,7 +153,7 @@ connectDemo({
     if (action === "stop") return undefined;
     if (demandMode.value === "preset") return {};
     const value = demandInput.valueAsNumber;
-    if (!Number.isFinite(value) || value < 0) throw new Error("请输入大于或等于 0 的用电需求。");
+    if (!Number.isFinite(value) || value < 0 || value > 1000) throw new Error("请输入 0 到 1000 之间的用电需求。");
     return { demand_mw: value };
   },
 });

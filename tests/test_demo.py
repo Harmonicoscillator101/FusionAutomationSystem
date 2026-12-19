@@ -1,0 +1,179 @@
+import unittest
+from time import monotonic
+
+from fastapi import HTTPException
+from pydantic import ValidationError
+
+from backend import demo, digital_twin
+from backend.tokamak_pulse import TokamakPulse
+
+
+class DemoFlowTest(unittest.TestCase):
+    def setUp(self) -> None:
+        digital_twin.reset_device_states()
+        demo.run = None
+        digital_twin.clear_external_faults()
+
+    def tearDown(self) -> None:
+        if demo.run is not None and demo.run.active:
+            try:
+                demo.stop_demo(demo.run.id)
+            except HTTPException:
+                pass
+        demo.run = None
+        digital_twin.clear_external_faults()
+        digital_twin.reset_device_states()
+
+    def advance_tokamak(self, device_id: str = "tokamak-01", seconds: float = 11.0) -> None:
+        device = digital_twin.device_metadata(device_id)
+        state = digital_twin.current_state(device)
+        self.assertIsNotNone(state.pulse)
+        state.pulse.started -= seconds
+
+    def test_demand_requires_bounded_finite_number(self) -> None:
+        with self.assertRaises(ValidationError):
+            demo.DemandSettings(demand_mw=1e9)
+        with self.assertRaises(ValidationError):
+            demo.DemandSettings(demand_mw=-1)
+        with self.assertRaises(ValidationError):
+            demo.DemandSettings(demand_mw=float("nan"))
+        self.assertEqual(demo.DemandSettings(demand_mw=1000).demand_mw, 1000)
+        self.assertIsNone(demo.DemandSettings().demand_mw)
+
+    def test_tearing_mode_requires_flat_top_tokamak(self) -> None:
+        frame = demo.start_demo()
+        run = demo.run
+        with self.assertRaises(HTTPException) as ramp_up:
+            demo.inject_tearing_mode(run.id, "tokamak-01")
+        self.assertEqual(ramp_up.exception.status_code, 409)
+        self.advance_tokamak()
+        with self.assertRaises(HTTPException) as wrong_type:
+            demo.inject_tearing_mode(run.id, "stellarator-01")
+        self.assertEqual(wrong_type.exception.status_code, 409)
+        self.assertIsNone(run.fault_at)
+        self.assertEqual(frame["risk"]["state"], "monitoring")
+
+    def test_tearing_mode_once_and_event_sequence(self) -> None:
+        demo.start_demo()
+        run = demo.run
+        self.advance_tokamak()
+        before = demo.frame_at(run, monotonic())
+        self.assertEqual(before["risk"]["state"], "monitoring")
+        frame = demo.inject_tearing_mode(run.id, "tokamak-01")
+        self.assertEqual(frame["risk"]["state"], "protection")
+        self.assertEqual(frame["risk"]["device_id"], "tokamak-01")
+        self.assertIn("托卡马克 01", frame["risk"]["summary"])
+        self.assertIsNotNone(frame["risk"]["fault_time_seconds"])
+        actors = [event["actor"] for event in frame["events"][-3:]]
+        self.assertEqual(actors, ["磁体子 Agent", "安全子 Agent", "等离子体 Agent"])
+        self.assertTrue(any("发现撕裂模异常信号" in event["event"] for event in frame["events"]))
+        self.assertTrue(any("保护降功率" in event["event"] for event in frame["events"]))
+        with self.assertRaises(HTTPException) as duplicate:
+            demo.inject_tearing_mode(run.id, "tokamak-01")
+        self.assertEqual(duplicate.exception.status_code, 409)
+        self.advance_tokamak(seconds=3.2)
+        after = demo.frame_at(run, monotonic())
+        self.assertTrue(run.fault_output_logged)
+        self.assertTrue(any(
+            event["actor"] == "电力子 Agent" and "毛电功率已降到零" in event["event"]
+            for event in after["events"]
+        ))
+        self.assertLess(after["grid"]["generation_mw"], before["grid"]["generation_mw"])
+
+    def test_set_demand_manual_stays_fixed_then_preset_updates(self) -> None:
+        demo.start_demo()
+        run = demo.run
+        self.assertEqual(run.demand_mode, "preset")
+        manual = demo.set_demand(run.id, demo.DemandSettings(demand_mw=6.5))
+        self.assertEqual(manual["grid"]["demand_mw"], 6.5)
+        self.assertEqual(manual["grid"]["demand_mode"], "manual")
+        later = demo.frame_at(run, monotonic())
+        self.assertEqual(later["grid"]["demand_mw"], 6.5)
+        preset = demo.set_demand(run.id, demo.DemandSettings())
+        expected = round(sum(device["net_mwe"] for device in preset["devices"]) * 0.95, 3)
+        self.assertEqual(preset["grid"]["demand_mode"], "preset")
+        self.assertAlmostEqual(preset["grid"]["demand_mw"], expected, places=3)
+
+    def test_stop_clears_latest_risk_to_standby(self) -> None:
+        demo.start_demo()
+        run = demo.run
+        self.advance_tokamak()
+        demo.inject_tearing_mode(run.id, "tokamak-01")
+        self.assertEqual(run.latest["risk"]["state"], "protection")
+        summary = demo.stop_demo(run.id)
+        self.assertFalse(run.active)
+        self.assertFalse(summary["active"])
+        risk = run.latest["risk"]
+        self.assertEqual(risk["state"], "standby")
+        self.assertEqual(risk["summary"], "演示未启动")
+        for field in ("device_id", "device_name", "event", "fault_time_seconds"):
+            self.assertIsNone(risk[field], field)
+        supply = demo.read_supply()
+        self.assertFalse(supply["active"])
+        self.assertEqual(supply["risk"]["state"], "standby")
+        self.assertIsNone(supply["city"]["demand_mw"])
+
+    def test_bad_run_id_and_independent_pulse_conflict(self) -> None:
+        demo.start_demo()
+        run = demo.run
+        with self.assertRaises(HTTPException) as bad_run:
+            demo.inject_tearing_mode("missing-run", "tokamak-01")
+        self.assertEqual(bad_run.exception.status_code, 409)
+        with self.assertRaises(HTTPException) as bad_demand:
+            demo.set_demand("missing-run", demo.DemandSettings())
+        self.assertEqual(bad_demand.exception.status_code, 409)
+        demo.stop_demo(run.id)
+
+        state = digital_twin.current_state(digital_twin.device_metadata("tokamak-01"))
+        state.pulse = TokamakPulse.start(monotonic(), state.inputs)
+        with self.assertRaises(HTTPException) as conflict:
+            demo.start_demo()
+        self.assertEqual(conflict.exception.status_code, 409)
+        self.assertIn("独立运行脉冲", conflict.exception.detail)
+        state.pulse = None
+
+    def test_custom_device_joins_preset_and_sampling(self) -> None:
+        metadata = {
+            "name": "测试仿星器", "type": "stellarator", "type_label": "仿星器",
+            "model": "w7x", "description": "测试装置",
+            "defaults": {"fuel": "dt", "te": 8.0, "ti": 15.0, "ne": 12.0},
+        }
+        before = demo.preset_demand(demo.attached_devices())
+        digital_twin.DEVICES["stellarator-test"] = metadata
+        try:
+            custom = digital_twin.device_metadata("stellarator-test")
+            with digital_twin.state_lock:
+                state = digital_twin.current_state(custom)
+                single = demo.estimated_device_net_mw(custom, state)
+            frame = demo.start_demo()
+            self.assertIn("stellarator-test", [device["id"] for device in frame["devices"]])
+            self.assertEqual(len(frame["devices"]), len(digital_twin.DEVICES))
+            self.assertAlmostEqual(frame["grid"]["demand_mw"], before + single * 0.95, places=3)
+        finally:
+            digital_twin.states.pop("stellarator-test", None)
+            digital_twin.DEVICES.pop("stellarator-test", None)
+
+    def test_new_device_added_during_demo_joins_next_sample(self) -> None:
+        demo.start_demo()
+        run = demo.run
+        metadata = {
+            "name": "运行中新增 FRC", "type": "frc", "type_label": "场反位形",
+            "model": "solovev", "description": "运行中加入测试",
+            "defaults": {"fuel": "dt", "te": 8.0, "ti": 15.0, "ne": 12.0},
+        }
+        digital_twin.DEVICES["frc-runtime-test"] = metadata
+        try:
+            frame = demo.frame_at(run, monotonic())
+            self.assertIn("frc-runtime-test", [device["id"] for device in frame["devices"]])
+            self.assertTrue(any(
+                "运行中新增 FRC 已加入演示" in event["event"] for event in run.events
+            ))
+        finally:
+            state = digital_twin.states.pop("frc-runtime-test", None)
+            if state is not None:
+                state.demo_run_id = None
+            digital_twin.DEVICES.pop("frc-runtime-test", None)
+
+
+if __name__ == "__main__":
+    unittest.main()

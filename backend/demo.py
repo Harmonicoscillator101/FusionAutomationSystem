@@ -30,7 +30,7 @@ HISTORY_SECONDS = 90
 class DemandSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    demand_mw: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None
+    demand_mw: Annotated[float, Field(ge=0, le=1000, allow_inf_nan=False)] | None = None
 
 
 @dataclass
@@ -174,6 +174,27 @@ def frame_at(session: DemoRun, now: float, readings=None):
         DEVICES.get(fault_id, {}).get("name") if fault_id else None
     )
     protecting = session.fault_at is not None
+    if session.active:
+        risk = {
+            "state": "protection" if protecting else "monitoring",
+            "device_id": fault_id if protecting else None,
+            "device_name": fault_name if protecting else None,
+            "event": "tearing_mode" if protecting else None,
+            "summary": (
+                f"{fault_name or fault_id} · 撕裂模保护降功率，出力随装置工况下降"
+                if protecting else "无保护事件，持续监测装置工况"
+            ),
+            "fault_time_seconds": session.fault_at - session.started if protecting else None,
+        }
+    else:
+        risk = {
+            "state": "standby",
+            "device_id": None,
+            "device_name": None,
+            "event": None,
+            "summary": "演示未启动",
+            "fault_time_seconds": None,
+        }
     session.latest = {
         "run_id": session.id, "active": session.active, "elapsed_seconds": elapsed,
         "time_basis": "demo_seconds", "devices": readings,
@@ -188,17 +209,8 @@ def frame_at(session: DemoRun, now: float, readings=None):
             "shortfall_mw": gap,
             "history": list(session.history),
         },
-        "risk": {
-            "state": "protection" if protecting else "monitoring",
-            "device_id": fault_id,
-            "device_name": fault_name,
-            "event": "tearing_mode" if protecting else None,
-            "summary": (
-                f"{fault_name or fault_id} · 撕裂模保护降功率，出力随装置工况下降"
-                if protecting else "无保护事件，持续监测装置工况"
-            ) if session.active else "演示未启动",
-            "fault_time_seconds": session.fault_at - session.started if protecting else None,
-        },
+        "risk": risk,
+        "events": list(session.events),
     }
     return session.latest
 
