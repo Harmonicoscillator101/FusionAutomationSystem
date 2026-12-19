@@ -1,36 +1,38 @@
 import unittest
 from unittest.mock import patch
 
-from backend.energy.routes import build_network_payload, current_device_gross_mw
+from backend import digital_twin
+from backend.energy.routes import build_network_payload, network
 from backend.energy.sites import STATIONS
 from backend.main import app
 
 
 class NetworkApiTest(unittest.TestCase):
     def test_network_uses_instantaneous_telemetry(self) -> None:
-        frames = [
-            {"device": {"id": "tokamak-01"}, "phase": "idle", "outputs": {"gross_electric_mwe": 0.0}},
-            {"device": {"id": "stellarator-01"}, "phase": "steady", "outputs": {"gross_electric_mwe": 5.6}},
-        ]
-        with patch("backend.energy.routes.sample_telemetry", return_value={"devices": frames}) as sample:
-            gross = current_device_gross_mw()
+        with patch.object(digital_twin, "states", {}):
+            payload = network(stations=5)
 
-        sample.assert_called_once_with(None)
-        self.assertEqual(gross, {"tokamak-01": 0.0, "stellarator-01": 5.6})
+        devices = {row["id"]: row for row in payload["devices"]}
+        self.assertEqual(devices["tokamak-01"]["phase"], "idle")
+        self.assertEqual(devices["tokamak-01"]["gross_mw"], 0.0)
+        self.assertGreater(devices["stellarator-01"]["gross_mw"], 0.0)
 
     def test_payload_shape(self) -> None:
         payload = build_network_payload(5, {"tokamak-01": 100.0})
-        self.assertEqual(set(payload), {"query", "devices", "network", "totals", "updated_at"})
+        self.assertEqual(set(payload), {"query", "devices", "unassigned_devices", "network", "totals", "updated_at"})
+        self.assertEqual(payload["unassigned_devices"], [])
         self.assertEqual(payload["totals"], payload["network"]["totals"])
 
     def test_payload_station_count(self) -> None:
         gross = {"tokamak-01": 100.0}
         self.assertEqual(len(build_network_payload(5, gross)["network"]["stations"]), 5)
-        self.assertEqual(len(build_network_payload(10, gross)["network"]["stations"]), 10)
+        self.assertEqual(len(build_network_payload(6, gross)["network"]["stations"]), 6)
+        with self.assertRaises(ValueError):
+            build_network_payload(7, gross)
 
     def test_no_duplicate_station(self) -> None:
-        stations = build_network_payload(10, {})["network"]["stations"]
-        self.assertEqual(len({station["id"] for station in stations}), 10)
+        stations = build_network_payload(6, {})["network"]["stations"]
+        self.assertEqual(len({station["id"] for station in stations}), 6)
 
     def test_devices_rounding(self) -> None:
         payload = build_network_payload(5, {"tokamak-01": 123.4567})
@@ -39,6 +41,15 @@ class NetworkApiTest(unittest.TestCase):
     def test_unknown_device_excluded(self) -> None:
         payload = build_network_payload(5, {"不存在的装置": 10.0})
         self.assertNotIn("不存在的装置", {device["id"] for device in payload["devices"]})
+
+    def test_payload_uses_balance_net_mw(self) -> None:
+        """同一响应里的 network 与 balance 不得对同一站给出两个净出力。"""
+
+        balance = {"stations": [{"id": station.id, "net_mw": 0.0, "shortfall_mw": 1.5} for station in STATIONS]}
+        payload = build_network_payload(6, {"tokamak-01": 100.0}, balance)
+        for row in payload["network"]["stations"]:
+            self.assertEqual(row["net_mw"], 0.0)
+            self.assertEqual(row["shortfall_mw"], 1.5)
 
     def test_route_registered(self) -> None:
         routes = {}

@@ -137,7 +137,9 @@ function render(snapshot, pending) {
   riskLabel.textContent = active ? protection ? "保护已触发" : "监测中" : "—";
   riskLabel.classList.toggle("demo-alert", protection);
   if (active) {
-    element("demo-balance").textContent = `总毛功率 ${power(grid.gross_mwe)} · 净出力按毛功率的 90% 估算`;
+    element("demo-balance").textContent = grid.net_basis === "energy"
+      ? `总毛功率 ${power(grid.gross_mwe)} · 净出力与能源中枢同口径（六站并网净出力）`
+      : `总毛功率 ${power(grid.gross_mwe)} · 净出力按毛功率的 90% 估算`;
     drawGridHistory(grid, risk.fault_time_seconds);
   }
 }

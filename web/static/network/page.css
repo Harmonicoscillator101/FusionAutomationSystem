@@ -1,0 +1,105 @@
+/* 电网拓扑页（深色底） */
+
+.stage { display: grid; grid-template-columns: minmax(0, 1fr) 19.5rem; gap: .85rem; align-items: start; }
+.side { display: grid; gap: .85rem; }
+.side-panel { max-height: none; }
+.hint { margin: 0; color: var(--muted); font-size: .8rem; line-height: 1.72; }
+
+.canvas-panel { padding: .8rem .8rem .65rem; }
+.canvas-panel .legend { margin: .55rem 0 0 .2rem; }
+
+.canvas-frame { height: auto; aspect-ratio: 1000 / 625; max-height: clamp(18rem, calc(100vh - 19rem), 44rem); }
+
+/* ---------- SVG 图层 ---------- */
+#grid-map { display: block; width: 100%; height: 100%; }
+
+#map-graticule line { stroke: rgba(127, 227, 207, .1); stroke-width: 1; stroke-dasharray: 3 9; }
+#map-graticule text { fill: rgba(127, 227, 207, .34); font-family: var(--mono); font-size: 11px; letter-spacing: .06em; }
+
+#map-guides .guide-line { stroke: rgba(127, 227, 207, .12); stroke-width: 1; stroke-dasharray: 2 10; }
+#map-guides .guide-label { fill: rgba(127, 227, 207, .38); font-family: var(--mono); font-size: 10px; letter-spacing: .12em; }
+
+#map-outline { filter: drop-shadow(0 0 4px rgba(127, 227, 207, .18)); }
+#map-outline path.land { fill: rgba(34, 82, 96, .52); stroke: rgba(127, 227, 207, .3); stroke-width: 1; }
+#map-outline path.coast { stroke: rgba(127, 227, 207, .42); stroke-width: 1.4; fill: none; }
+
+.map-line { stroke-linecap: round; }
+.map-line.loading-low { stroke: var(--cyan-2); }
+.map-line.loading-mid { stroke: var(--amber); }
+.map-line.loading-high, .map-line.overloaded { stroke: var(--red); }
+.map-line.overloaded { stroke-dasharray: 9 5; }
+.map-flow { stroke: url(#flow-grad); stroke-width: 2.2; stroke-dasharray: 3 17; fill: none; animation: march 1.6s linear infinite; }
+.map-arrow { stroke: none; }
+.map-arrow.loading-low { fill: var(--cyan); }
+.map-arrow.loading-mid { fill: var(--amber); }
+.map-arrow.loading-high, .map-arrow.overloaded { fill: var(--red); }
+
+@keyframes march { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -40; } }
+
+/* ---------- 站点 ---------- */
+.map-node { cursor: pointer; }
+.map-node .halo { fill: none; stroke-width: 1.2; opacity: .55; }
+.map-node .core { stroke-width: 1.4; }
+.map-node.station-has-device .core { fill: var(--tone); }
+.map-node.station-empty .core { fill: rgba(127, 227, 207, .18); }
+.map-node .beam { fill: none; stroke: var(--tone); stroke-width: 1; opacity: .22; }
+
+.map-label { pointer-events: none; }
+.map-label.pool-label { pointer-events: auto; cursor: pointer; }
+.map-label .l-lead { stroke: rgba(127, 227, 207, .35); stroke-width: 1; }
+.map-label.pool-label .l-lead { stroke: rgba(217, 233, 229, .4); }
+.map-label .l-city { font-family: var(--mono); font-size: 14px; font-weight: 600; fill: #eafaf6; letter-spacing: .03em; }
+.map-label .l-value { font-family: var(--mono); font-size: 12px; fill: var(--muted); }
+.map-label.level-1 .l-city { fill: var(--amber); }
+.map-label.level-2 .l-city { fill: var(--red); }
+.map-node:hover .core, .map-node:focus-visible .core { filter: url(#node-glow); }
+.map-node:focus-visible { outline: none; }
+.map-node.level-1 .halo, .map-node.level-2 .halo { opacity: 1; stroke-width: 1.6; }
+/* 从 /energy 点进来的定位高亮：一站亮环 + 相连线路描亮 */
+.map-node.is-focus .beam { stroke: var(--cyan); stroke-width: 1.8; opacity: .85; }
+.map-node.is-focus .halo { stroke: var(--cyan); opacity: 1; stroke-width: 2; }
+.map-line.is-focus { stroke: var(--cyan); stroke-opacity: .8; }
+/* 侧栏清单里把定位站标出来，并做一次滚动定位 */
+.station-list li.is-focus {
+  background: rgba(127, 227, 207, .14); border-color: rgba(127, 227, 207, .55);
+  border-left-color: var(--cyan); box-shadow: inset 0 0 18px -8px var(--cyan);
+}
+
+.pool-box { fill: rgba(217, 233, 229, .86); }
+.pool-label { fill: #f2fbf8; font-family: var(--mono); font-size: 12px; font-weight: 600; paint-order: stroke; stroke: rgba(5, 12, 18, .92); stroke-width: 3.4; }
+.pool-value { fill: var(--muted); font-family: var(--mono); font-size: 11px; paint-order: stroke; stroke: rgba(5, 12, 18, .92); stroke-width: 3; }
+
+/* 关系视图下隐藏底图 */
+#grid-map.relationship #map-outline,
+#grid-map.relationship #map-graticule { display: none; }
+#grid-map.relationship ~ #map-note { display: none; }
+
+/* ---------- 提示气泡 ---------- */
+#map-tooltip {
+  position: absolute; z-index: 6; display: none; max-width: 16rem; transform: translate(-50%, -112%);
+  padding: .55rem .7rem; border: 1px solid var(--line-2); background: rgba(6, 16, 23, .96);
+  color: var(--text); font-size: .78rem; line-height: 1.6; pointer-events: none;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .55), 0 0 0 1px rgba(127, 227, 207, .08) inset;
+}
+#map-tooltip .t { color: var(--cyan); font-family: var(--mono); font-size: .72rem; letter-spacing: .08em; margin-bottom: .2rem; }
+#map-tooltip .r { display: grid; grid-template-columns: 4.2rem auto; gap: .1rem .5rem; font-family: var(--mono); font-size: .72rem; }
+#map-tooltip .r b { color: var(--dim); font-weight: 400; }
+#map-tooltip .r span { color: var(--text); text-align: right; font-variant-numeric: tabular-nums; }
+.map-tooltip-visible { display: block !important; }
+
+#map-note { position: absolute; left: 1.5rem; right: auto; bottom: 2.1rem; color: rgba(139, 166, 162, .55); font-size: .62rem; font-family: var(--mono); letter-spacing: .06em; }
+
+#net-conn.is-error { color: var(--amber); }
+#net-conn.is-error::before { content: ""; display: inline-block; width: .38rem; height: .38rem; margin-right: .35rem; border-radius: 50%; background: var(--amber); vertical-align: middle; }
+
+@media (max-width: 1320px) {
+  .stage { grid-template-columns: minmax(0, 1fr) 17rem; }
+}
+@media (max-width: 1080px) {
+  .stage { grid-template-columns: 1fr; }
+  .side { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .side { grid-template-columns: 1fr; }
+  .canvas-frame { min-height: 18rem; }
+}

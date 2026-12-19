@@ -11,6 +11,7 @@ from .digital_twin import DEVICES, router as digital_twin_router
 from .demo import TICK_SECONDS, router as demo_router, tick
 from .device_agents import router as device_agents_router
 from .energy.routes import router as energy_router
+from .energy.runtime import energy_loop
 
 WEB_DIR = Path(__file__).resolve().parents[1] / "web"
 
@@ -25,11 +26,41 @@ async def update_demo():
 async def lifespan(app):
     async with anyio.create_task_group() as tasks:
         tasks.start_soon(update_demo)
+        tasks.start_soon(energy_loop)
         yield
         tasks.cancel_scope.cancel()
 
 
 app = FastAPI(title="Fusion Automation System", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+
+
+NO_CACHE_PAGE_PATHS = {"/", "/energy", "/network", "/mission", "/digital-twin"}
+
+
+def should_no_cache(path: str) -> bool:
+    """页面路由（无 .html 后缀）、静态资源与设备子页面都不缓存。"""
+
+    return (
+        path in NO_CACHE_PAGE_PATHS
+        or path.startswith("/digital-twin/")
+        or path.endswith(".html")
+        or path.startswith("/static/")
+    )
+
+
+@app.middleware("http")
+async def no_cache_pages(request: Request, call_next):
+    """演示期间页面与静态脚本不缓存，避免改了代码刷新后仍是旧 JS。"""
+
+    response = await call_next(request)
+    path = request.url.path
+    if should_no_cache(path):
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
+
+
 app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
 app.include_router(digital_twin_router)
 app.include_router(demo_router)
@@ -50,6 +81,16 @@ def mission():
 @app.get("/digital-twin", include_in_schema=False)
 def digital_twin():
     return FileResponse(WEB_DIR / "digital-twin.html")
+
+
+@app.get("/energy", include_in_schema=False)
+def energy():
+    return FileResponse(WEB_DIR / "energy.html")
+
+
+@app.get("/network", include_in_schema=False)
+def network():
+    return FileResponse(WEB_DIR / "network.html")
 
 
 @app.get("/digital-twin/{device_id}", include_in_schema=False)

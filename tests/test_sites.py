@@ -35,9 +35,9 @@ class SitesTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             select_stations(4)
         with self.assertRaises(ValueError):
-            select_stations(11)
+            select_stations(7)
         self.assertEqual(len(select_stations(5)), 5)
-        self.assertEqual(len(select_stations(10)), 10)
+        self.assertEqual(len(select_stations(6)), 6)
 
     def test_stations_config_valid(self) -> None:
         expected_devices = {"tokamak-01", "tokamak-02", "stellarator-01", "frc-01"}
@@ -53,6 +53,12 @@ class SitesTest(unittest.TestCase):
         second = network_snapshot(gross)
         self.assertEqual(first, second)
         self.assertEqual(first["stations"][0]["id"], STATIONS[0].id)
+
+    def test_city_load_configuration(self) -> None:
+        self.assertEqual(next(station for station in STATIONS if station.id == "station-03").city_load_mw, 3.60)
+        self.assertAlmostEqual(sum(station.city_load_mw for station in STATIONS), 4.69, places=6)
+        import_only = [station.city for station in STATIONS if not station.devices]
+        self.assertEqual(sorted(import_only), sorted(["深圳", "武汉"]))
 
 
 if __name__ == "__main__":
