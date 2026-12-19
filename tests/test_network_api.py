@@ -1,11 +1,22 @@
 import unittest
+from unittest.mock import patch
 
-from backend.energy.routes import build_network_payload
+from backend import digital_twin
+from backend.energy.routes import build_network_payload, network
 from backend.energy.sites import STATIONS
 from backend.main import app
 
 
 class NetworkApiTest(unittest.TestCase):
+    def test_network_uses_instantaneous_telemetry(self) -> None:
+        with patch.object(digital_twin, "states", {}):
+            payload = network(stations=5)
+
+        devices = {row["id"]: row for row in payload["devices"]}
+        self.assertEqual(devices["tokamak-01"]["phase"], "idle")
+        self.assertEqual(devices["tokamak-01"]["gross_mw"], 0.0)
+        self.assertGreater(devices["stellarator-01"]["gross_mw"], 0.0)
+
     def test_payload_shape(self) -> None:
         payload = build_network_payload(5, {"tokamak-01": 100.0})
         self.assertEqual(set(payload), {"query", "devices", "unassigned_devices", "network", "totals", "updated_at"})
