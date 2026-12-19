@@ -111,18 +111,46 @@ class IntegrationTest(unittest.TestCase):
         self.assertEqual(runtime.clear_events(), 1)
         self.assertEqual(len(runtime.active_events(monotonic())), 0)
 
-    # —— D：首页净出力与能源侧同口径 ——
-    def test_demo_net_prefers_energy_balance(self) -> None:
-        runtime.step(0.0, {"stellarator-01": 5.0})
-        energy_net = sum(item["net_mw"] for item in runtime.snapshot()["stations"])
-        value, basis = demo.energy_net_mw(5.0)
-        self.assertEqual(basis, "energy")
-        self.assertAlmostEqual(value, round(energy_net, 3), places=3)
+    # —— D：首页净出力直接汇总数字孪生实时净出力，不依赖六站能源 runtime ——
+    def test_demo_net_sums_digital_twin_net_outputs(self) -> None:
+        digital_twin.reset_device_states()
+        runtime.step(0.0, {"stellarator-01": 100.0})  # 旧能源站数据不应影响首页口径
+        frame = demo.start_demo()
+        try:
+            self.assertEqual(frame["grid"]["net_basis"], "digital_twin_net")
+            self.assertEqual(frame["grid"]["virtual_grid_point"]["name"], "虚拟并网点")
+            self.assertEqual(frame["grid"]["city"], demo.CITY_NAME)
+            expected = round(sum(device["net_mwe"] for device in frame["devices"]), 3)
+            self.assertAlmostEqual(frame["grid"]["generation_mw"], expected, places=3)
+            self.assertEqual(len(frame["devices"]), len(digital_twin.DEVICES))
+            for device in frame["devices"]:
+                self.assertIn("net_mwe", device)
+                self.assertIn("aux_mwe", device)
+            supply = demo.read_supply()
+            self.assertTrue(supply["active"])
+            self.assertEqual(supply["virtual_grid_point"]["name"], "虚拟并网点")
+            self.assertEqual(supply["city"]["name"], demo.CITY_NAME)
+            self.assertEqual(len(supply["devices"]), len(digital_twin.DEVICES))
+        finally:
+            demo.stop_demo(frame["run_id"])
 
-    def test_demo_net_falls_back_when_energy_empty(self) -> None:
-        value, basis = demo.energy_net_mw(2.0)
-        self.assertEqual(basis, "estimate")
-        self.assertAlmostEqual(value, 1.8, places=6)
+    def test_preset_demand_uses_estimated_net_output(self) -> None:
+        digital_twin.reset_device_states()
+        devices = demo.attached_devices()
+        expected = round(
+            sum(demo.estimated_device_net_mw(device, state) for device, state in devices) * 0.95,
+            3,
+        )
+        self.assertAlmostEqual(demo.preset_demand(devices), expected, places=3)
+
+    def test_supply_endpoint_standby_has_single_city_and_vpp(self) -> None:
+        demo.run = None
+        supply = demo.read_supply()
+        self.assertFalse(supply["active"])
+        self.assertEqual(supply["virtual_grid_point"]["name"], "虚拟并网点")
+        self.assertEqual(supply["city"]["name"], demo.CITY_NAME)
+        self.assertIsNone(supply["city"]["demand_mw"])
+        self.assertEqual(len(supply["devices"]), len(digital_twin.DEVICES))
 
 
 if __name__ == "__main__":

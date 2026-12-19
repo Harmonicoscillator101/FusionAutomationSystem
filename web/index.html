@@ -13,7 +13,7 @@
   </header>
   <main class="container">
     <h1>Fusion Automation System</h1>
-    <p>面向未来聚变电站与城市能源网络的协同运行演示。</p>
+    <p>面向未来聚变电站与单城市能源网络的协同运行演示。</p>
     <section class="demo" id="system-demo" aria-labelledby="demo-title">
       <div class="demo-heading">
         <div>
@@ -25,7 +25,7 @@
           <button type="button" id="demo-stop" hidden>结束演示</button>
         </div>
       </div>
-      <p class="demo-note">假想电站与虚拟电网，统一使用演示时钟。托卡马克循环脉冲，仿星器和 FRC 采用稳态演示工况。</p>
+      <p class="demo-note">演示范围为一个城市、一个虚拟并网点和多台聚变数字孪生装置。托卡马克循环脉冲，仿星器和 FRC 采用稳态演示工况。</p>
       <p class="demo-error" id="demo-error" role="status" hidden></p>
       <div class="demand-settings" aria-label="设置城市用电需求">
         <label for="demand-mode">需求设置<select id="demand-mode" disabled>
@@ -36,24 +36,24 @@
           <input id="demand-input" type="number" min="0" step="any" inputmode="decimal" required>
         </label>
         <button id="demo-apply-demand" type="button" hidden disabled>更新需求</button>
-        <p id="demand-hint" class="demo-note">预设取当前装置设定下估算净出力的 95%。</p>
+        <p id="demand-hint" class="demo-note">预设取演示启动时预计总净出力的 95%。</p>
       </div>
       <dl class="demo-metrics">
-        <div><dt>总发电功率（估算净出力）</dt><dd id="demo-generation">—</dd></div>
-        <div><dt>城市用电需求（演示）</dt><dd id="demo-demand">—</dd></div>
-        <div><dt>估算供电缺口</dt><dd id="demo-gap">—</dd></div>
+        <div><dt>总净出力</dt><dd id="demo-generation">—</dd></div>
+        <div><dt>城市用电需求</dt><dd id="demo-demand">—</dd></div>
+        <div><dt>供电缺口</dt><dd id="demo-gap">—</dd></div>
         <div><dt>装置风险</dt><dd id="demo-risk">—</dd></div>
       </dl>
       <div id="demo-telemetry" hidden>
         <p class="demo-note" id="demo-balance"></p>
-        <canvas class="demo-chart" id="demo-power-chart" role="img" aria-label="虚拟电网功率变化"></canvas>
+        <canvas class="demo-chart" id="demo-power-chart" role="img" aria-label="虚拟并网点净出力变化"></canvas>
         <ul class="demo-chart-key" aria-hidden="true">
-          <li>装置估算净出力</li><li>城市用电需求</li>
+          <li>装置实时净出力</li><li>城市用电需求</li>
         </ul>
       </div>
       <table class="energy-overview">
         <caption>能源概览</caption>
-        <thead><tr><th scope="col">数字孪生装置</th><th scope="col">类型</th><th scope="col">运行阶段</th><th scope="col">毛电功率</th></tr></thead>
+        <thead><tr><th scope="col">数字孪生装置</th><th scope="col">类型</th><th scope="col">运行阶段</th><th scope="col">实时净出力</th></tr></thead>
         <tbody id="overview-devices"></tbody>
       </table>
     </section>
@@ -62,20 +62,14 @@
       <ul class="modules">
         <li>
           <a href="/mission">AI Mission</a>
-          <p>查看每台装置的等离子体 Agent、子 Agent 参数与保护事件。</p>
+          <p>查看每台装置的等离子体 Agent、四个子 Agent，并在演示中向托卡马克注入撕裂模。</p>
         </li>
         <li>
           <a href="/digital-twin">数字孪生</a>
           <p>选择装置，查看三维模型和剖面，调整工况并比较燃料功率。</p>
         </li>
-        <li><a href="/network">能源网络总览</a>
-          <p>查看聚变电站、储能设施与城市负荷。</p>
-        </li>
-        <li><a href="/energy">Energy Nexus</a>
-          <p>比较供能、负荷与储能调度。</p>
-        </li>
-        <li><a href="/governance">风险与审批</a> <small>待接入</small>
-          <p>查看异常、调度审批和决策记录。</p>
+        <li><a href="/network">能源网络</a>
+          <p>查看装置、虚拟并网点到城市负荷的供电图。</p>
         </li>
       </ul>
     </nav>

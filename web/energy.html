@@ -3,232 +3,66 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Energy Nexus · 聚变能源网络</title>
-  <link rel="stylesheet" href="/static/base.css">
+  <meta name="description" content="单城市、单虚拟并网点、多台聚变数字孪生装置的供电关系图。">
+  <title>能源网络 · FAS</title>
   <link rel="stylesheet" href="/static/tech.css">
-  <link rel="stylesheet" href="/static/energy/page.css?v=20261218d">
+  <link rel="stylesheet" href="/static/supply/page.css">
+  <script type="module" src="/static/supply/page.js"></script>
 </head>
 <body data-fx="on">
   <div class="fx-layer" aria-hidden="true"><div class="fx-grid"></div><div class="fx-glow"></div></div>
-  <div id="alarm-edge" class="alarm-edge" aria-hidden="true"></div>
-  <div class="deck">
-    <aside class="rail">
-      <div class="rail-brand"><b>FAS</b><span class="dot">·</span></div>
-      <p class="rail-tag">FUSION AUTOMATION</p>
-      <div class="rail-label">MODULES</div>
-      <nav class="rail-nav" aria-label="模块导航">
-        <a href="/">总览</a>
-        <a href="/mission">AI Mission</a>
-        <a href="/digital-twin">数字孪生</a>
-        <a href="/energy" aria-current="page">能源中枢</a>
-        <a href="/network">电网拓扑</a>
-      </nav>
-      <div class="rail-status">
-        <div class="live"><i></i><span>TELEMETRY</span></div>
-        <dl>
-          <dt>刷新</dt><dd>500 ms</dd>
-          <dt>站点</dt><dd id="rail-stations">6</dd>
-          <dt>时钟</dt><dd><span id="rail-clock">--:--:--</span><button id="clock-toggle" class="clock-btn" type="button" aria-pressed="false">演示</button></dd>
-          <dt>链路</dt><dd id="rail-link">连接中</dd>
-        </dl>
-      </div>
-    </aside>
-    <div class="deck-main">
-      <div class="crumb-bar">
-        <a href="/">FAS 首页</a><span class="sep">/</span><span class="here">能源中枢</span>
-        <span class="spacer"></span>
-        <span id="conn-status" role="status">正在连接…</span>
-        <button id="sound-toggle" class="ghost-btn" type="button" aria-pressed="false">声音 · 关</button>
-        <button id="fx-toggle" class="ghost-btn" type="button" aria-pressed="true">特效 · 强</button>
-      </div>
-      <main class="deck-content">
-        <div class="headline">
-          <div>
-            <p class="eyebrow">ENERGY NEXUS · SUPPLY / STORAGE / DEMAND</p>
-            <h1>聚变能源网络<em>LIVE</em></h1>
-            <p>实时观察电站供需、储能状态与受控故障演练。</p>
-          </div>
-          <div class="headline-actions">
-            <span class="chip" id="station-chip">6 站 · 4 装置</span>
-            <label class="chip chip-select">显示站数
-              <select id="station-count" aria-label="显示电站数量（5–6）">
-                <option value="5">5</option><option value="6" selected>6</option>
-              </select>
-            </label>
-            <a class="chip chip-link" id="demo-chip" href="/" title="跳转到总览页启动 / 结束全系统演示">系统演示 · 未启动</a>
-            <span class="chip">tick 0.5 s</span>
-            <button id="storage-toggle" class="ghost-btn" type="button" title="切换储能时长档位：30 分钟演示档 / 2 小时工程档">储能 · 30 分钟</button>
-            <button id="reset-demo" class="ghost-btn" type="button" title="清空事件、自动切负荷、待批准需求与异常上报；停止装置脉冲并复位到待机，参数回设计基线，SOC 回 0.9，演示重新计时">演示归零</button>
-          </div>
-        </div>
-
-        <section class="tiles" aria-label="网络状态">
-          <div class="tile level-0" id="tile-level"><span>最高等级</span><strong id="max-level" class="tone-0" aria-live="polite">正常</strong><small>站级缺口与频率取最重</small></div>
-          <div class="tile" id="tile-frequency"><span>系统频率 Hz</span><strong id="frequency-hz">50.00</strong><small id="frequency-note">RoCoF —</small></div>
-          <div class="tile"><span>总缺口 MW</span><strong id="total-shortfall">0.00</strong><small>当前全网缺口</small></div>
-          <div class="tile"><span>总负荷 MW</span><strong id="total-demand">0.00</strong><small>城市负荷合计</small></div>
-          <div class="tile"><span>活跃事件</span><strong id="active-count">0</strong><small>倒计时结束后自动恢复</small></div>
-          <div class="tile" id="tile-delivered"><span>储能放电 MW</span><strong id="total-delivered">0.00</strong><small>缺口时储能顶上的功率</small></div>
-        </section>
-
-        <div id="drill-bar" class="drill-bar" hidden>
-          <span class="drill-label"></span>
-          <span class="drill-track"><i></i></span>
-          <span class="drill-remain"></span>
-        </div>
-
-        <div class="main-grid">
-          <section class="panel table-card">
-            <div class="panel-head">
-              <h2>站级供需</h2>
-              <label class="only-alarm"><input id="only-alarm" type="checkbox"> 只看告警站</label>
-              <span id="table-note">6 个电站 · MW</span>
-            </div>
-            <div class="table-scroll">
-              <table>
-                <thead><tr><th>电站</th><th>净出力</th><th>受入</th><th>城市负荷</th><th id="th-shortfall" class="sortable" tabindex="0">缺口 <i id="sort-mark"></i></th><th>储能</th><th>SOC</th><th>事件</th><th>建议</th></tr></thead>
-                <tbody id="station-rows"></tbody>
-              </table>
-            </div>
-          </section>
-
-          <section class="panel chart-card">
-            <div class="panel-head">
-              <h2>最近 90 秒 缺口 / 储能放电</h2>
-              <div class="head-tools">
-                <span id="chart-note">每 500 ms 更新</span>
-                <button id="export-chart" class="ghost-btn small" type="button">存图</button>
-              </div>
-            </div>
-            <canvas id="shortfall-chart" aria-label="最近 90 秒总缺口与储能放电曲线"></canvas>
-            <div class="soc-strip">
-              <span class="strip-cap">全网最低 SOC · 回充过程</span>
-              <canvas id="soc-chart" aria-label="最近 90 秒全网最低 SOC"></canvas>
-            </div>
-            <div class="freq-strip">
-              <span class="strip-cap">系统频率 · <em id="freq-inertia">惯量 — s</em> · 纵轴 47.5–50.5 Hz，红线为 49.5 告警线</span>
-              <canvas id="freq-chart" aria-label="最近 90 秒系统频率曲线"></canvas>
-            </div>
-          </section>
-
-          <section class="panel inject-card">
-            <div class="panel-head"><h2>故障注入</h2><span>演练分级响应</span></div>
-            <div class="inject-form">
-              <label>事件类型<select id="inject-kind">
-                <option value="device_trip">装置跳机</option>
-                <option value="storage_fault">储能故障</option>
-                <option value="line_limit">线路受限</option>
-                <option value="load_surge">城市负荷突增</option>
-                <option value="fuel_interrupt">燃料供应中断</option>
-              </select></label>
-              <label>电站<select id="inject-station"></select></label>
-              <label>装置<select id="inject-device" disabled></select></label>
-              <label>幅值<input id="inject-magnitude" type="range" min="0.05" max="0.95" step="0.05" value="0.4" disabled><output id="inject-magnitude-value">0.40</output></label>
-              <label>时长（秒）<input id="inject-duration" type="number" min="5" max="120" value="20"></label>
-              <button id="inject-submit" type="button" disabled>注入</button>
-            </div>
-            <div class="presets">
-              <span class="preset-group">时长
-                <button type="button" data-duration="5">5 s</button>
-                <button type="button" data-duration="20">20 s</button>
-                <button type="button" data-duration="45">45 s</button>
-              </span>
-              <span class="preset-group">幅值
-                <button type="button" data-magnitude="0.2">0.20</button>
-                <button type="button" data-magnitude="0.4">0.40</button>
-                <button type="button" data-magnitude="0.8">0.80</button>
-              </span>
-            </div>
-            <p id="inject-kind-note" class="kind-note"></p>
-            <p id="inject-feedback" role="status" class="feedback"></p>
-            <div class="response-note">
-              <p><span>一级</span>缺口率 ≥ 5% 且持续 3 秒，或储能见底但尚有缺口 → 仅上报人工主管。</p>
-              <p><span>二级</span>缺口率 ≥ 15% 或 SOC ≤ 15% 持续 1 秒 → 切负荷 30%、储能最大放电、升级通知，事后补报。</p>
-            </div>
-          </section>
-
-          <section class="panel events-card">
-            <div class="panel-head">
-              <h2>活跃事件</h2>
-              <span>随事件自动恢复</span>
-              <button id="export-log" class="ghost-btn small" type="button">导出记录</button>
-            </div>
-            <ul id="event-list"><li class="empty-event">暂无活跃事件</li></ul>
-            <div class="panel-head history-head"><h2>最近事件</h2><span>本地记录 · 最近 8 条</span></div>
-            <ul id="event-history"><li class="empty-event">暂无记录</li></ul>
-          </section>
-
-          <section class="panel agent-card wide" aria-label="分层 Agent、站控台与两类测试事件">
-            <div class="panel-head">
-              <h2>分层 Agent · 站控台</h2>
-              <span id="agent-utterance">能源统筹 Agent 监视中</span>
-            </div>
-            <div class="agent-layers">
-              <div class="agent-node agent-top" id="agent-top">
-                <span class="agent-role">统筹 · 协调 · 向人类汇报</span>
-                <strong>能源统筹 Agent</strong>
-                <em id="agent-top-status">正常</em>
-              </div>
-              <div class="agent-link" aria-hidden="true"></div>
-              <div class="agent-children" id="agent-children"></div>
-            </div>
-            <div class="console-grid">
-              <div class="console-box">
-                <h3>站控台</h3>
-                <label>电站<select id="console-station"></select></label>
-                <div id="console-detail" class="console-detail">—</div>
-                <div id="console-device-form" class="console-device"></div>
-              </div>
-              <div class="console-box">
-                <h3>决策层需求 → Agent</h3>
-                <label>目标装置<select id="request-device"></select></label>
-                <label>方向<select id="request-dir">
-                  <option value="raise">提升出力</option>
-                  <option value="lower">降低出力</option>
-                </select></label>
-                <label>幅度 %<input id="request-pct" type="number" min="5" max="50" step="5" value="15"></label>
-                <button id="request-submit" type="button">提交需求</button>
-                <div id="request-result" class="agent-report">暂无需求。提交后 Agent 将给出多个方案、推荐项与风险。</div>
-              </div>
-              <div class="console-box">
-                <h3>异常参数（自由 JSON）</h3>
-                <textarea id="signal-json" rows="5" spellcheck="false">{"device":{"id":"stellarator-01","inputs":{"te":22,"ti":26}},"load":{"station":"station-03","multiplier":1.4,"duration_seconds":20}}</textarea>
-                <p class="agent-threshold">支持键：device.inputs（te/ti/ne/fuel）、device.fault（instability / wall_damage / disruption）、device.duration_seconds、load、line、storage，可任意组合。</p>
-                <button id="signal-submit" type="button">提交异常参数</button>
-                <div id="signal-result" class="agent-report">暂无异常上报。</div>
-              </div>
-            </div>
-            <p class="agent-threshold" id="agent-threshold-note">两级阈值（参数偏离均相对设计基线，即各装置出厂默认参数）：第一级为任一参数偏离 ≥20%（含边界，浮点容差 1e-9，如 te 8→9.6 恰 +20% 即判第一级）/ 负荷≥1.2 倍 / 线路降额≥20% / 站级一级，Agent 主动汇报并等待确认；第二级为偏离 ≥50%（含边界）或超硬上限（te&gt;40 / ti&gt;40 / ne&gt;25）/ 负荷≥1.5 倍 / 线路降额≥50% / 站级二级，Agent 先斩后奏：装置参数回退到设计基线、或自动切负荷 30%（异常结束后自动恢复负荷），事后补报。级联事件把其他站（含纯受电站）拖入站级二级时，运行循环每拍监测并同样先斩后奏切负荷 30%。</p>
-            <p class="agent-threshold">事件规则：同站同类事件互相替换，同站不同类事件（如负荷突增 + 线路降额）可并存并叠加；全网同时最多 3 个活跃注入事件。待批准需求同一时刻只保留 1 条；等待批准期间若装置参数被别的操作修改，批准时基线校验会作废该需求并提示重新提交。</p>
-          </section>
-
-          <section class="panel plan-card" aria-label="三段式处置方案">
-            <div class="panel-head">
-              <h2>三段式处置方案</h2>
-              <span id="plan-headline">全线正常，按计划巡检</span>
-              <span id="plan-note" class="plan-note">每 2 秒根据运行态重算</span>
-            </div>
-            <div class="plan-stages">
-              <article class="plan-stage" data-stage="pre">
-                <header><b>事前</b><span>预判</span></header>
-                <ul></ul>
-              </article>
-              <article class="plan-stage" data-stage="during">
-                <header><b>事中</b><span>响应</span></header>
-                <ul></ul>
-              </article>
-              <article class="plan-stage" data-stage="post">
-                <header><b>事后</b><span>复盘</span></header>
-                <ul></ul>
-              </article>
-            </div>
-            <p class="plan-policy">三段式方案本身只读、不自动执行；但 Agent 在异常越过二级阈值时会先斩后奏（自动切负荷 30% 或回退装置参数，异常结束自动恢复），装置停机仍需人工确认。</p>
-          </section>
-        </div>
-        <p class="foot-note">数据为演示仿真：储能按“合同负荷 30% 功率”配置，能量按档位折算（30 分钟演示档 / 2 小时工程档），回充取额定功率一半、效率 0.93。频率为单区域摆动方程（等效惯量 + 一次调频 + 储能快速频率响应 + 二次调频）的演示级解算。</p>
-      </main>
+  <header class="supply-topbar">
+    <a class="brand" href="/">FAS<span>.</span></a>
+    <nav aria-label="页面导航">
+      <a href="/">首页</a>
+      <a href="/mission">AI Mission</a>
+      <a href="/digital-twin">数字孪生</a>
+    </nav>
+    <span id="supply-state">正在连接演示服务</span>
+  </header>
+  <main class="supply-shell">
+    <div class="supply-heading">
+      <p class="eyebrow">ENERGY NETWORK</p>
+      <h1>能源网络</h1>
+      <p class="lead">一个城市、一个虚拟并网点、多台聚变数字孪生装置。电网层直接汇总装置实时净出力，形成城市可用供电功率。</p>
     </div>
-  </div>
-  <script type="module" src="/static/energy/page.js?v=20261218d"></script>
+    <section class="supply-metrics" aria-label="供电概览">
+      <div><span>虚拟并网点可用供电</span><strong id="supply-total">—</strong></div>
+      <div><span>城市用电需求</span><strong id="city-demand-metric">—</strong></div>
+      <div><span>供电缺口</span><strong id="supply-gap">—</strong></div>
+      <div><span>装置风险</span><strong id="supply-risk">—</strong></div>
+    </section>
+    <section class="supply-panel" aria-labelledby="diagram-title">
+      <div class="panel-heading">
+        <div><h2 id="diagram-title">装置 → 虚拟并网点 → 城市负荷</h2><p id="supply-note">启动首页全系统演示后，供电图随装置工况和虚拟并网点出力实时更新。</p></div>
+      </div>
+      <div class="diagram-grid" id="supply-diagram">
+        <div class="diagram-column devices-column">
+          <div class="column-head"><span>聚变数字孪生装置</span><small id="device-count">0 台</small></div>
+          <div id="supply-devices" class="device-cards"></div>
+        </div>
+        <div class="flow-link" aria-hidden="true"><span>实时净出力汇总</span><i></i></div>
+        <div class="diagram-column node-column">
+          <article class="grid-node vpp">
+            <small>虚拟并网点</small>
+            <h3 id="vpp-name">虚拟并网点</h3>
+            <strong id="vpp-supply">—</strong>
+            <span id="vpp-detail">等待装置采样</span>
+          </article>
+        </div>
+        <div class="flow-link to-city" aria-hidden="true"><span id="flow-to-city">城市可用供电</span><i></i></div>
+        <div class="diagram-column node-column">
+          <article class="grid-node city">
+            <small>城市负荷</small>
+            <h3 id="city-name">示范城市</h3>
+            <strong id="city-demand">—</strong>
+            <span id="city-detail">演示未启动</span>
+          </article>
+        </div>
+      </div>
+    </section>
+    <p class="scope-note">当前演示范围：单城市、单虚拟并网点、多台装置。多站拓扑、潮流与频率求解、储能切档、能源统筹 Agent 和多方案调参审批留待后续扩展。</p>
+    <p id="supply-error" class="supply-error" role="status" hidden></p>
+  </main>
 </body>
 </html>

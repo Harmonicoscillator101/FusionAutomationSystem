@@ -3,121 +3,66 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Grid Topology · 电网拓扑</title>
-  <link rel="stylesheet" href="/static/base.css">
+  <meta name="description" content="单城市、单虚拟并网点、多台聚变数字孪生装置的供电关系图。">
+  <title>能源网络 · FAS</title>
   <link rel="stylesheet" href="/static/tech.css">
-  <link rel="stylesheet" href="/static/network/page.css?v=20261218c">
+  <link rel="stylesheet" href="/static/supply/page.css">
+  <script type="module" src="/static/supply/page.js"></script>
 </head>
 <body data-fx="on">
   <div class="fx-layer" aria-hidden="true"><div class="fx-grid"></div><div class="fx-glow"></div></div>
-  <div class="deck">
-    <aside class="rail">
-      <div class="rail-brand"><b>FAS</b><span class="dot">·</span></div>
-      <p class="rail-tag">FUSION AUTOMATION</p>
-      <div class="rail-label">MODULES</div>
-      <nav class="rail-nav" aria-label="模块导航">
-        <a href="/">总览</a>
-        <a href="/mission">AI Mission</a>
-        <a href="/digital-twin">数字孪生</a>
-        <a href="/energy">能源中枢</a>
-        <a href="/network" aria-current="page">电网拓扑</a>
-      </nav>
-      <div class="rail-status">
-        <div class="live"><i></i><span>TELEMETRY</span></div>
-        <dl>
-          <dt>刷新</dt><dd>500 ms</dd>
-          <dt>站点</dt><dd id="rail-stations">—</dd>
-          <dt>通道</dt><dd id="rail-lines">—</dd>
-          <dt>视图</dt><dd id="rail-view">地图</dd>
-        </dl>
-      </div>
-    </aside>
-    <div class="deck-main">
-      <div class="crumb-bar">
-        <a href="/">FAS 首页</a><span class="sep">/</span><a href="/energy">能源中枢</a><span class="sep">/</span><span class="here">电网拓扑</span>
-        <span class="spacer"></span>
-        <span class="stamp" id="net-conn" role="status">正在连接…</span>
-        <button id="fx-toggle" class="ghost-btn" type="button" aria-pressed="true">特效 · 强</button>
-      </div>
-      <main class="deck-content">
-        <div class="headline">
-          <div>
-            <p class="eyebrow">GRID TOPOLOGY · CN-EAST INTERCONNECTION</p>
-            <h1>电网拓扑<em>LIVE</em></h1>
-            <p>六座聚变电站（四座含聚变装置，深圳、武汉仅受电）、上级电网与输电通道的实时潮流；线条指向即功率流向。</p>
-          </div>
-          <div class="seg" role="group" aria-label="视图切换">
-            <button id="view-toggle" type="button" aria-pressed="true">地图视图</button>
-            <button id="view-tree" type="button" aria-pressed="false">关系视图</button>
-          </div>
-        </div>
-
-        <section class="tiles" aria-label="网络指标">
-          <div class="tile level-0" id="tile-level"><span>最高等级</span><strong id="net-level" class="tone-0">正常</strong><small>0 / 1 级 / 2 级</small></div>
-          <div class="tile"><span>总潮流 MW</span><strong id="net-flow">0.00</strong><small>全网通道合计</small></div>
-          <div class="tile" id="tile-load"><span>最高负载率</span><strong id="net-maxload">0.0%</strong><small>线路容量占用</small></div>
-          <div class="tile"><span>弃电 MW</span><strong id="net-curtail">0.00</strong><small>超出线路容量的部分</small></div>
-        </section>
-
-        <div class="stage">
-          <div class="panel canvas-panel">
-            <div class="panel-head"><h2>网络拓扑</h2><span id="view-caption">省界示意 · 等距圆柱投影</span></div>
-            <div class="canvas-frame" id="canvas-frame">
-              <svg id="grid-map" viewBox="0 0 1000 625" preserveAspectRatio="xMidYMid meet" role="img" aria-label="中国电网拓扑图">
-                <defs>
-                  <filter id="node-glow" x="-60%" y="-60%" width="220%" height="220%">
-                    <feGaussianBlur stdDeviation="3.4" result="blur" />
-                    <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
-                  </filter>
-                  <filter id="edge-glow" x="-20%" y="-20%" width="140%" height="140%">
-                    <feGaussianBlur stdDeviation="1.6" result="b" />
-                    <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
-                  </filter>
-                  <linearGradient id="flow-grad" x1="0" y1="0" x2="1" y2="0">
-                    <stop offset="0" stop-color="#7fe3cf" stop-opacity="0" />
-                    <stop offset="1" stop-color="#d9fff5" stop-opacity=".95" />
-                  </linearGradient>
-                </defs>
-                <g id="map-graticule" aria-hidden="true"></g>
-                <g id="map-guides" aria-hidden="true"></g>
-                <g id="map-outline" aria-hidden="true"></g>
-                <g id="map-lines"></g>
-                <g id="map-flow" aria-hidden="true"></g>
-                <g id="map-pulses" aria-hidden="true"></g>
-                <g id="map-nodes"></g>
-                <g id="map-labels"></g>
-              </svg>
-              <div class="scanline" aria-hidden="true"></div>
-              <div class="hud-c tl"></div><div class="hud-c tr"></div><div class="hud-c bl"></div><div class="hud-c br"></div>
-              <div class="hud-note"><b>GRID / CN · 10 BUS</b>等距圆柱 · 示意</div>
-              <div class="hud-axis"><span id="hud-clock">--:--:--</span><br>TICK 0.5 s</div>
-              <div id="map-tooltip" role="tooltip"></div>
-              <div id="map-note">示意底图，非精确地理边界</div>
-            </div>
-            <div class="legend">
-              <span><i class="bar low"></i>低负载</span>
-              <span><i class="bar mid"></i>中负载</span>
-              <span><i class="bar high"></i>高负载</span>
-              <span><i class="ring"></i>仅受电站</span>
-              <span><i class="bar" style="background:var(--dim)"></i>近零潮流（虚线）</span>
-            </div>
-          </div>
-
-          <aside class="side">
-            <section class="panel side-panel">
-              <div class="panel-head"><h2>站点清单</h2><span>受入 / 送出 · MW</span></div>
-              <ul class="station-list" id="station-list"></ul>
-            </section>
-            <section class="panel side-panel">
-              <div class="panel-head"><h2>读图提示</h2><span>HINT</span></div>
-              <p class="hint">线条方向表示当前功率流向，粗细表示潮流大小，颜色表示负载率。上级电网位于西北侧，负责兜底 0.60 MW 支撑。点击任一站点可进入能源中枢继续演练。</p>
-            </section>
-          </aside>
-        </div>
-        <p class="foot-note">边界数据为简化省级轮廓，仅用于演示布局，不可用于量测；站点坐标为示意落点。网架与负荷为合成数据，仅用于演示分级响应逻辑；底图为真实省界，不代表实际电网拓扑。本站数值与能源中枢同源，取自 /api/network 的 balance。</p>
-      </main>
+  <header class="supply-topbar">
+    <a class="brand" href="/">FAS<span>.</span></a>
+    <nav aria-label="页面导航">
+      <a href="/">首页</a>
+      <a href="/mission">AI Mission</a>
+      <a href="/digital-twin">数字孪生</a>
+    </nav>
+    <span id="supply-state">正在连接演示服务</span>
+  </header>
+  <main class="supply-shell">
+    <div class="supply-heading">
+      <p class="eyebrow">ENERGY NETWORK</p>
+      <h1>能源网络</h1>
+      <p class="lead">一个城市、一个虚拟并网点、多台聚变数字孪生装置。电网层直接汇总装置实时净出力，形成城市可用供电功率。</p>
     </div>
-  </div>
-  <script type="module" src="/static/network/page.js?v=20261218c"></script>
+    <section class="supply-metrics" aria-label="供电概览">
+      <div><span>虚拟并网点可用供电</span><strong id="supply-total">—</strong></div>
+      <div><span>城市用电需求</span><strong id="city-demand-metric">—</strong></div>
+      <div><span>供电缺口</span><strong id="supply-gap">—</strong></div>
+      <div><span>装置风险</span><strong id="supply-risk">—</strong></div>
+    </section>
+    <section class="supply-panel" aria-labelledby="diagram-title">
+      <div class="panel-heading">
+        <div><h2 id="diagram-title">装置 → 虚拟并网点 → 城市负荷</h2><p id="supply-note">启动首页全系统演示后，供电图随装置工况和虚拟并网点出力实时更新。</p></div>
+      </div>
+      <div class="diagram-grid" id="supply-diagram">
+        <div class="diagram-column devices-column">
+          <div class="column-head"><span>聚变数字孪生装置</span><small id="device-count">0 台</small></div>
+          <div id="supply-devices" class="device-cards"></div>
+        </div>
+        <div class="flow-link" aria-hidden="true"><span>实时净出力汇总</span><i></i></div>
+        <div class="diagram-column node-column">
+          <article class="grid-node vpp">
+            <small>虚拟并网点</small>
+            <h3 id="vpp-name">虚拟并网点</h3>
+            <strong id="vpp-supply">—</strong>
+            <span id="vpp-detail">等待装置采样</span>
+          </article>
+        </div>
+        <div class="flow-link to-city" aria-hidden="true"><span id="flow-to-city">城市可用供电</span><i></i></div>
+        <div class="diagram-column node-column">
+          <article class="grid-node city">
+            <small>城市负荷</small>
+            <h3 id="city-name">示范城市</h3>
+            <strong id="city-demand">—</strong>
+            <span id="city-detail">演示未启动</span>
+          </article>
+        </div>
+      </div>
+    </section>
+    <p class="scope-note">当前演示范围：单城市、单虚拟并网点、多台装置。多站拓扑、潮流与频率求解、储能切档、能源统筹 Agent 和多方案调参审批留待后续扩展。</p>
+    <p id="supply-error" class="supply-error" role="status" hidden></p>
+  </main>
 </body>
 </html>

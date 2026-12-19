@@ -66,7 +66,7 @@ function drawGridHistory(grid, faultTime) {
     ctx.textAlign = x < width - 73 ? "left" : "right";
     ctx.fillText("撕裂模", x + (x < width - 73 ? 4 : -4), 15);
   }
-  canvas.setAttribute("aria-label", `装置估算净出力 ${power(grid.generation_mw)}，城市用电需求 ${power(grid.demand_mw)}`);
+  canvas.setAttribute("aria-label", `装置实时净出力 ${power(grid.generation_mw)}，城市用电需求 ${power(grid.demand_mw)}`);
 }
 
 function renderDevices(devices, active) {
@@ -89,7 +89,7 @@ function renderDevices(devices, active) {
     cells.type.textContent = device.type_label;
     cells.phase.textContent = active ? `${phases[device.phase]}${device.fault ? " · 撕裂模" : ""}` : "—";
     cells.phase.classList.toggle("demo-alert", Boolean(device.fault));
-    cells.output.textContent = active ? power(device.gross_mwe) : "—";
+    cells.output.textContent = active ? power(device.net_mwe) : "—";
   }
   for (const [id, cells] of deviceRows) {
     if (present.has(id)) continue;
@@ -134,12 +134,14 @@ function render(snapshot, pending) {
   gap.classList.toggle("demo-alert", active && grid.shortfall_mw > 0.0005);
   const riskLabel = element("demo-risk");
   const protection = active && risk.state === "protection";
-  riskLabel.textContent = active ? protection ? "保护已触发" : "监测中" : "—";
+  riskLabel.textContent = active
+    ? (protection ? `${risk.device_name || risk.device_id || "装置"} · 撕裂模保护降功率` : "监测中")
+    : "—";
+  riskLabel.title = active ? (risk.summary || "") : "";
   riskLabel.classList.toggle("demo-alert", protection);
   if (active) {
-    element("demo-balance").textContent = grid.net_basis === "energy"
-      ? `总毛功率 ${power(grid.gross_mwe)} · 净出力与能源中枢同口径（六站并网净出力）`
-      : `总毛功率 ${power(grid.gross_mwe)} · 净出力按毛功率的 90% 估算`;
+    element("demo-balance").textContent =
+      `总毛功率 ${power(grid.gross_mwe)} · 总净出力为各装置实时净出力直接汇总（虚拟并网点）`;
     drawGridHistory(grid, risk.fault_time_seconds);
   }
 }

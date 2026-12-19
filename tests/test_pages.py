@@ -26,19 +26,23 @@ class EnergyPageTest(unittest.TestCase):
 
     def test_energy_html_references_assets(self) -> None:
         content = (ROOT / "web" / "energy.html").read_text(encoding="utf-8")
-        for asset in ("/static/base.css", "/static/energy/page.css", "/static/energy/page.js"):
+        for asset in ("/static/tech.css", "/static/supply/page.css", "/static/supply/page.js"):
             self.assertIn(asset, content)
 
     def test_energy_html_has_required_ids(self) -> None:
         content = (ROOT / "web" / "energy.html").read_text(encoding="utf-8")
-        for element_id in ("station-rows", "shortfall-chart", "inject-kind", "inject-submit", "event-list"):
+        for element_id in (
+            "supply-total", "city-demand-metric", "supply-gap", "supply-risk",
+            "supply-diagram", "supply-devices", "vpp-supply", "city-demand",
+        ):
             self.assertIn(f'id="{element_id}"', content)
 
     def test_energy_html_uses_shared_dark_theme(self) -> None:
         content = (ROOT / "web" / "energy.html").read_text(encoding="utf-8")
         self.assertIn("/static/tech.css", content)
         self.assertIn('data-fx="on"', content)
-        self.assertIn('id="fx-toggle"', content)
+        self.assertIn("虚拟并网点", content)
+        self.assertIn("城市负荷", content)
 
     def test_page_routes_get_no_store_headers(self) -> None:
         """N7：无 .html 后缀的页面路由也必须带禁缓存头。"""
