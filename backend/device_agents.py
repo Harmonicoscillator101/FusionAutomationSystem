@@ -42,6 +42,7 @@ def monitor_device(frame, session):
         magnet["tearing_mode_injected"] = affected
     electrical = {
         "gross_electric_mwe": outputs["gross_electric_mwe"],
+        "net_electric_mwe": outputs["net_electric_mwe"],
         "electric_efficiency": outputs["electric_efficiency"],
     }
     if frame["pulse"]:

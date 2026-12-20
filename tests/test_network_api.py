@@ -51,19 +51,13 @@ class NetworkApiTest(unittest.TestCase):
             self.assertEqual(row["net_mw"], 0.0)
             self.assertEqual(row["shortfall_mw"], 1.5)
 
-    def test_route_registered(self) -> None:
-        routes = {}
+    def test_legacy_network_routes_are_not_mounted(self) -> None:
+        paths = set()
         for route in app.routes:
-            included_router = getattr(route, "original_router", None)
-            nested_routes = getattr(included_router, "routes", None)
-            if nested_routes is None:
-                nested_routes = getattr(route, "routes", (route,))
-            for nested_route in nested_routes:
-                if hasattr(nested_route, "path"):
-                    routes[nested_route.path] = nested_route
-        self.assertIn("/api/network", routes)
-        self.assertIn("/api/network/stations", routes)
-        self.assertIn("GET", routes["/api/network"].methods)
+            nested = getattr(getattr(route, "original_router", None), "routes", (route,))
+            paths.update(item.path for item in nested if hasattr(item, "path"))
+        self.assertNotIn("/api/network", paths)
+        self.assertNotIn("/api/network/lines", paths)
 
 
 if __name__ == "__main__":

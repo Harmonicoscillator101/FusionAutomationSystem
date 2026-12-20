@@ -23,8 +23,9 @@ function drawGridHistory(grid, faultTime) {
     40 + (width - 58) * (t - from) / (to - from), height - 27 - (height - 47) * (p / yMax),
   ];
   ctx.font = "11px system-ui";
-  ctx.fillStyle = "#435754";
-  ctx.strokeStyle = "#e0e9e7";
+  const colors = getComputedStyle(canvas);
+  ctx.fillStyle = colors.getPropertyValue("--muted").trim();
+  ctx.strokeStyle = colors.getPropertyValue("--line-2").trim();
   ctx.textAlign = "right";
   for (const value of [0, yMax / 2, yMax]) {
     const [x, y] = project([from, value]);
@@ -39,7 +40,7 @@ function drawGridHistory(grid, faultTime) {
   ctx.fillText(`${to.toFixed(0)} 演示秒`, width - 18, height - 9);
 
   ctx.setLineDash([5, 4]);
-  ctx.strokeStyle = "#985b20";
+  ctx.strokeStyle = colors.getPropertyValue("--amber").trim();
   const demandSteps = [[from, grid.history[0][2]]];
   for (const [index, [time, , demand]] of grid.history.entries()) {
     if (index > 0 && demand !== grid.history[index - 1][2]) {
@@ -51,22 +52,22 @@ function drawGridHistory(grid, faultTime) {
   ctx.stroke();
   ctx.setLineDash([]);
   ctx.lineWidth = 2;
-  ctx.strokeStyle = "#2a67aa";
+  ctx.strokeStyle = colors.getPropertyValue("--cyan").trim();
   path(ctx, grid.history.map(project), false);
   ctx.stroke();
   if (faultTime !== null && faultTime >= from) {
     const [x, y] = project([faultTime, 0]);
-    ctx.strokeStyle = "#9a321c";
+    ctx.strokeStyle = colors.getPropertyValue("--red").trim();
     ctx.lineWidth = 1;
     ctx.setLineDash([3, 3]);
     path(ctx, [[x, 19], [x, y]], false);
     ctx.stroke();
     ctx.setLineDash([]);
-    ctx.fillStyle = "#9a321c";
+    ctx.fillStyle = colors.getPropertyValue("--red").trim();
     ctx.textAlign = x < width - 73 ? "left" : "right";
     ctx.fillText("撕裂模", x + (x < width - 73 ? 4 : -4), 15);
   }
-  canvas.setAttribute("aria-label", `装置估算净出力 ${power(grid.generation_mw)}，城市用电需求 ${power(grid.demand_mw)}`);
+  canvas.setAttribute("aria-label", `装置实时净出力 ${power(grid.generation_mw)}，城市用电需求 ${power(grid.demand_mw)}`);
 }
 
 function renderDevices(devices, active) {
@@ -89,7 +90,7 @@ function renderDevices(devices, active) {
     cells.type.textContent = device.type_label;
     cells.phase.textContent = active ? `${phases[device.phase]}${device.fault ? " · 撕裂模" : ""}` : "—";
     cells.phase.classList.toggle("demo-alert", Boolean(device.fault));
-    cells.output.textContent = active ? power(device.gross_mwe) : "—";
+    cells.output.textContent = active ? power(device.net_mwe) : "—";
   }
   for (const [id, cells] of deviceRows) {
     if (present.has(id)) continue;
@@ -111,7 +112,7 @@ function renderDemandSettings(snapshot, pending) {
   controls.demand.disabled = pending;
   element("demand-hint").textContent = !snapshot.active && !manual ?
     `预设 ${power(snapshot.preset_demand_mw)}，取当前装置预计净出力的 95%（托卡马克按平顶估算）。` :
-    manual ? "手动需求以 MW 输入。" : "更新预设时，取当时总净出力的 95%。";
+    manual ? "手动需求以 MW 输入，范围 0–1000 MW。" : "更新预设时，取当时总净出力的 95%。";
 }
 
 function render(snapshot, pending) {
@@ -134,12 +135,14 @@ function render(snapshot, pending) {
   gap.classList.toggle("demo-alert", active && grid.shortfall_mw > 0.0005);
   const riskLabel = element("demo-risk");
   const protection = active && risk.state === "protection";
-  riskLabel.textContent = active ? protection ? "保护已触发" : "监测中" : "—";
+  riskLabel.textContent = active
+    ? (protection ? `${risk.device_name || risk.device_id || "装置"} · 撕裂模保护降功率` : "监测中")
+    : "—";
+  riskLabel.title = active ? (risk.summary || "") : "";
   riskLabel.classList.toggle("demo-alert", protection);
   if (active) {
-    element("demo-balance").textContent = grid.net_basis === "energy"
-      ? `总毛功率 ${power(grid.gross_mwe)} · 净出力与能源中枢同口径（六站并网净出力）`
-      : `总毛功率 ${power(grid.gross_mwe)} · 净出力按毛功率的 90% 估算`;
+    element("demo-balance").textContent =
+      `总毛功率 ${power(grid.gross_mwe)} · 总净出力为各装置实时净出力直接汇总（虚拟并网点）`;
     drawGridHistory(grid, risk.fault_time_seconds);
   }
 }
@@ -151,7 +154,7 @@ connectDemo({
     if (action === "stop") return undefined;
     if (demandMode.value === "preset") return {};
     const value = demandInput.valueAsNumber;
-    if (!Number.isFinite(value) || value < 0) throw new Error("请输入大于或等于 0 的用电需求。");
+    if (!Number.isFinite(value) || value < 0 || value > 1000) throw new Error("请输入 0 到 1000 之间的用电需求。");
     return { demand_mw: value };
   },
 });

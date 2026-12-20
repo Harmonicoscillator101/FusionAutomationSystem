@@ -9,7 +9,7 @@ from time import monotonic
 from typing import Annotated, Any, Literal
 
 import anyio
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, Body, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
@@ -95,6 +95,7 @@ DEVICES = {
 }
 registrations = load_registrations()
 DEVICES.update({key: custom_device(key, value) for key, value in registrations.items()})
+issued_device_ids = set(DEVICES)
 
 
 def utc_timestamp():
@@ -132,6 +133,7 @@ def device_metadata(device_id):
     equilibrium = EQUILIBRIUM_FILES.get(device["model"])
     return {
         "id": device_id, **{key: value for key, value in device.items() if key != "defaults"},
+        "removable": device_id in registrations,
         "state_url": path, "stream_url": f"{path}/stream",
         "agent_url": f"/api/device-agents/{device_id}",
         "geometry_url": f"/static/{equilibrium.relative_to(STATIC).as_posix()}" if equilibrium else None,
@@ -205,8 +207,8 @@ def snapshot(device, state: DeviceState, now: float):
 def set_external_fault(device_id: str, reason: str, until: float, station_id: str | None = None) -> None:
     """给装置打一个外部（能源侧）故障标记，直到 ``until`` 之前毛电为零。"""
 
-    device = get_ready_device(device_id)
     with state_lock:
+        device = get_ready_device(device_id)
         state = current_state(device)
         state.external_fault = reason
         state.external_fault_station = station_id
@@ -311,7 +313,7 @@ def input_validation_error(error: ValidationError, *path: str):
 def create_device(registration: DeviceCreate):
     with state_lock:
         sequence = 1
-        while (device_id := f"{registration.type}-{sequence:02d}") in DEVICES:
+        while (device_id := f"{registration.type}-{sequence:02d}") in issued_device_ids or device_id in DEVICES:
             sequence += 1
         try:
             device = custom_device(device_id, registration)
@@ -324,8 +326,28 @@ def create_device(registration: DeviceCreate):
             raise HTTPException(503, "Could not save the device registry") from error
         registrations[device_id] = registration
         DEVICES[device_id] = device
+        issued_device_ids.add(device_id)
         metadata = device_metadata(device_id)
         return snapshot(metadata, current_state(metadata), monotonic())
+
+
+@router.delete("/devices/{device_id}", status_code=204)
+def delete_device(device_id: str):
+    with state_lock:
+        if device_id not in DEVICES:
+            raise HTTPException(404, "Unknown fusion device")
+        if device_id not in registrations:
+            raise HTTPException(409, "Built-in fusion devices cannot be removed")
+        remaining = registrations.copy()
+        del remaining[device_id]
+        try:
+            save_registrations(remaining)
+        except OSError as error:
+            raise HTTPException(503, "Could not save the device registry") from error
+        del registrations[device_id]
+        del DEVICES[device_id]
+        states.pop(device_id, None)
+    return Response(status_code=204)
 
 
 def telemetry_device(device, state: DeviceState, now: float, sampled_at: str):
@@ -363,7 +385,13 @@ def sample_telemetry(device_id: str | None):
 def telemetry_stream(request: Request, device_id: str | None):
     async def events():
         while not await request.is_disconnected():
-            frame = await anyio.to_thread.run_sync(sample_telemetry, device_id)
+            try:
+                frame = await anyio.to_thread.run_sync(sample_telemetry, device_id)
+            except HTTPException as error:
+                if error.status_code != 404:
+                    raise
+                yield "event: device-removed\ndata: {}\n\n"
+                return
             yield "event: telemetry\ndata: " + json.dumps(frame, ensure_ascii=False) + "\n\n"
             await anyio.sleep(SAMPLE_INTERVAL_SECONDS)
 
@@ -385,21 +413,22 @@ async def stream_telemetry(request: Request):
 
 @router.get("/devices/{device_id}")
 def read_state(device_id: str):
-    device = get_ready_device(device_id)
     with state_lock:
+        device = get_ready_device(device_id)
         return snapshot(device, current_state(device), monotonic())
 
 
 @router.get("/devices/{device_id}/stream")
 async def stream_device(device_id: str, request: Request):
-    get_ready_device(device_id)
+    with state_lock:
+        get_ready_device(device_id)
     return telemetry_stream(request, device_id)
 
 
 @router.patch("/devices/{device_id}/inputs")
 def update_inputs(device_id: str, changes: Annotated[dict[str, Any], Body(min_length=1)]):
-    device = get_ready_device(device_id)
     with state_lock:
+        device = get_ready_device(device_id)
         state = current_state(device)
         try:
             inputs = PlasmaInputs.model_validate(state.inputs.model_dump() | changes)
@@ -419,10 +448,10 @@ def update_inputs(device_id: str, changes: Annotated[dict[str, Any], Body(min_le
 
 @router.post("/devices/{device_id}/pulse/{action}")
 def command_pulse(device_id: str, action: Literal["start", "stop"]):
-    device = get_ready_device(device_id)
-    if device["type"] != "tokamak":
-        raise HTTPException(409, "Pulse control is available for tokamak devices")
     with state_lock:
+        device = get_ready_device(device_id)
+        if device["type"] != "tokamak":
+            raise HTTPException(409, "Pulse control is available for tokamak devices")
         state = current_state(device)
         if state.demo_run_id:
             raise HTTPException(409, "The system demo controls this device's pulse")

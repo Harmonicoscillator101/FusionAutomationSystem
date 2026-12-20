@@ -30,6 +30,7 @@ const metricSpecs = {
   ion_temperature_kev: ["中心离子温度 Tᵢ", "keV"],
   plasma_thermal_energy_mj: ["等离子体热储能", "MJ"],
   gross_electric_mwe: ["装置毛电功率", "MWe"],
+  net_electric_mwe: ["装置净电功率", "MWe"],
   electric_efficiency: ["热电转换假设", value => `${(100 * value).toFixed(0)}%`],
   pulse_gross_energy_mwh: ["脉冲累计毛电量", value => `${formatNumber(1000 * value)} kWh`],
   restart_locked: ["保护锁定", value => value ? "已锁定" : "未锁定"],

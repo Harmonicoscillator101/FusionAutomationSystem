@@ -10,8 +10,8 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from .digital_twin import (
-    DEVICES, SAMPLE_INTERVAL_SECONDS, DeviceState, clear_external_faults_locked, current_state,
-    device_metadata, state_lock, telemetry_device, utc_timestamp,
+    DEVICES, RECIRC_RATE_BY_TYPE, SAMPLE_INTERVAL_SECONDS, DeviceState, clear_external_faults_locked,
+    current_state, device_metadata, state_lock, telemetry_device, utc_timestamp,
 )
 from .plasma import calculate_outputs, equilibrium_volumes
 from .tokamak_pulse import TokamakPulse
@@ -19,7 +19,8 @@ from .tokamak_pulse import TokamakPulse
 
 router = APIRouter(prefix="/api/demo")
 FAULT_DEVICE = "tokamak-01"
-STATION_NET_FRACTION = 0.9
+CITY_NAME = "示范城市"
+VIRTUAL_GRID_POINT = "虚拟并网点"
 PRESET_DEMAND_FRACTION = 0.95
 PROTECTIVE_RAMP_SECONDS = 3
 TICK_SECONDS = SAMPLE_INTERVAL_SECONDS
@@ -29,7 +30,7 @@ HISTORY_SECONDS = 90
 class DemandSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    demand_mw: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None
+    demand_mw: Annotated[float, Field(ge=0, le=1000, allow_inf_nan=False)] | None = None
 
 
 @dataclass
@@ -68,32 +69,19 @@ def attached_devices():
     return [(device, current_state(device)) for device in devices]
 
 
-def energy_net_mw(gross: float) -> tuple[float, str]:
-    """净出力优先取能源侧六站并网净出力，取不到时退回旧的 0.90 估算。
+def estimated_device_net_mw(device, state) -> float:
+    """按装置设定估算平顶/稳态净出力；托卡马克取平顶，不计脉冲占空比。"""
 
-    能源侧已经扣掉装置回环功率与各站输配折算，首页若继续用“毛电 × 0.9”
-    会与 /energy 的数字对不上（同一时刻两页两个净出力）。
-    """
-
-    try:
-        from .energy import runtime as energy_runtime
-
-        balance = energy_runtime.snapshot()
-        stations = balance.get("stations") or []
-        if stations:
-            return round(sum(item["net_mw"] for item in stations), 3), "energy"
-    except Exception:  # 能源侧尚未初始化或不可用时保持旧行为，不能拖垮首页
-        pass
-    return STATION_NET_FRACTION * gross, "estimate"
+    gross = calculate_outputs(state.inputs, equilibrium_volumes(device["model"]))["gross_electric_mwe"]
+    recirc = RECIRC_RATE_BY_TYPE.get(device["type"], 0.050)
+    return round(gross * (1.0 - recirc), 4)
 
 
 def preset_demand(devices):
-    gross = sum(
-        calculate_outputs(state.inputs, equilibrium_volumes(device["model"]))["gross_electric_mwe"]
-        for device, state in devices
-    )
-    net, _ = energy_net_mw(gross)
-    return net * PRESET_DEMAND_FRACTION
+    """预设需求 = 演示启动时全部装置预计总净出力的 95%。"""
+
+    net = sum(estimated_device_net_mw(device, state) for device, state in devices)
+    return round(net * PRESET_DEMAND_FRACTION, 3)
 
 
 def demand_value(settings: DemandSettings | None, devices):
@@ -155,6 +143,8 @@ def collect(session: DemoRun, now: float):
             "cycle": state.demo_cycle, "fault": state.demo_fault,
             "condition": frame["actual_inputs"],
             "gross_mwe": frame["outputs"]["gross_electric_mwe"],
+            "aux_mwe": frame["outputs"]["auxiliary_mw"],
+            "net_mwe": frame["outputs"]["net_electric_mwe"],
         })
     return readings
 
@@ -166,9 +156,10 @@ def frame_at(session: DemoRun, now: float, readings=None):
         session.sampled_at = now
 
     demand = session.demand_mw if session.active else 0.0
-    gross = sum(device["gross_mwe"] for device in readings)
-    net, basis = energy_net_mw(gross)
-    gap = max(0.0, demand - net)
+    gross = round(sum(device["gross_mwe"] for device in readings), 3)
+    # 电网层只汇总数字孪生实时上报的净出力，不再依赖旧的六站能源 runtime。
+    net = round(sum(device["net_mwe"] for device in readings), 3)
+    gap = round(max(0.0, demand - net), 3)
     elapsed = session.sampled_at - session.started
     if session.active:
         if session.history and session.history[-1][0] == elapsed:
@@ -177,21 +168,45 @@ def frame_at(session: DemoRun, now: float, readings=None):
         while elapsed - session.history[0][0] > HISTORY_SECONDS:
             session.history.popleft()
 
+    fault_device = next((device for device in readings if device["id"] == session.fault_device_id), None)
+    protecting = fault_device is not None
+    if session.active:
+        risk = {
+            "state": "protection" if protecting else "monitoring",
+            "device_id": fault_device["id"] if protecting else None,
+            "device_name": fault_device["name"] if protecting else None,
+            "event": "tearing_mode" if protecting else None,
+            "summary": (
+                f"{fault_device['name']} · 撕裂模保护降功率，出力随装置工况下降"
+                if protecting else "无保护事件，持续监测装置工况"
+            ),
+            "fault_time_seconds": session.fault_at - session.started if session.fault_at is not None else None,
+        }
+    else:
+        risk = {
+            "state": "standby",
+            "device_id": None,
+            "device_name": None,
+            "event": None,
+            "summary": "演示未启动",
+            "fault_time_seconds": None,
+        }
     session.latest = {
         "run_id": session.id, "active": session.active, "elapsed_seconds": elapsed,
         "time_basis": "demo_seconds", "devices": readings,
         "grid": {
+            "city": CITY_NAME,
+            "virtual_grid_point": {
+                "name": VIRTUAL_GRID_POINT, "supply_mw": net, "device_count": len(readings),
+            },
             "demand_mw": demand, "gross_mwe": gross, "generation_mw": net,
-            "net_basis": basis,
+            "net_basis": "digital_twin_net",
             "demand_mode": session.demand_mode,
             "shortfall_mw": gap,
             "history": list(session.history),
         },
-        "risk": {
-            "state": "protection" if session.fault_at is not None else "monitoring",
-            "device_id": session.fault_device_id,
-            "fault_time_seconds": session.fault_at - session.started if session.fault_at is not None else None,
-        },
+        "risk": risk,
+        "events": list(session.events),
     }
     return session.latest
 
@@ -214,6 +229,55 @@ def read_demo():
         if run and run.active:
             return run.latest
         return standby_summary()
+
+
+@router.get("/supply")
+def read_supply():
+    """能源网络供电图数据：装置 → 虚拟并网点 → 单城市负荷。"""
+
+    with state_lock:
+        now = monotonic()
+        if run and run.active:
+            frame = run.latest or frame_at(run, now)
+            return {
+                "active": True,
+                "run_id": frame["run_id"],
+                "elapsed_seconds": frame["elapsed_seconds"],
+                "city": {
+                    "name": CITY_NAME,
+                    "demand_mw": frame["grid"]["demand_mw"],
+                    "shortfall_mw": frame["grid"]["shortfall_mw"],
+                    "demand_mode": frame["grid"]["demand_mode"],
+                },
+                "virtual_grid_point": frame["grid"]["virtual_grid_point"],
+                "devices": frame["devices"],
+                "risk": frame["risk"],
+            }
+        devices = []
+        sampled_at = utc_timestamp()
+        for device, state in attached_devices():
+            twin = telemetry_device(device, state, now, sampled_at)
+            net = twin["outputs"]["net_electric_mwe"]
+            devices.append({
+                "id": device["id"], "name": device["name"], "type_label": device["type_label"],
+                "phase": twin["phase"], "sampled_at": twin["sampled_at"], "cycle": state.demo_cycle,
+                "fault": bool(twin.get("demo", {}).get("fault", False)),
+                "gross_mwe": twin["outputs"]["gross_electric_mwe"],
+                "aux_mwe": twin["outputs"]["auxiliary_mw"],
+                "net_mwe": net,
+            })
+        return {
+            "active": False,
+            "run_id": None,
+            "elapsed_seconds": None,
+            "city": {"name": CITY_NAME, "demand_mw": None, "shortfall_mw": None, "demand_mode": None},
+            "virtual_grid_point": {
+                "name": VIRTUAL_GRID_POINT, "supply_mw": None,
+                "device_count": len(devices),
+            },
+            "devices": devices,
+            "risk": {"state": "standby", "summary": "演示未启动"},
+        }
 
 
 @router.post("/start")
@@ -242,9 +306,8 @@ def set_demand(run_id: str, settings: DemandSettings):
         now = monotonic()
         readings = collect(session, now)
         if settings.demand_mw is None:
-            gross = sum(device["gross_mwe"] for device in readings)
-            net, _ = energy_net_mw(gross)
-            session.demand_mw = net * PRESET_DEMAND_FRACTION
+            net = sum(device["net_mwe"] for device in readings)
+            session.demand_mw = round(net * PRESET_DEMAND_FRACTION, 3)
             session.demand_mode = "preset"
         else:
             session.demand_mw = settings.demand_mw
@@ -264,7 +327,7 @@ def inject_tearing_mode(run_id: str, device_id: str = FAULT_DEVICE):
             raise HTTPException(409, "本轮已经注入过撕裂模事件。")
         if state.demo_run_id != run_id or pulse is None or pulse.phase(pulse.elapsed(now))[0] != "flat_top":
             raise HTTPException(409, "选择一台已进入平顶的演示托卡马克。")
-        session.log(now, "磁体子 Agent", "收到撕裂模演示信号。", telemetry_device(device, state, now, utc_timestamp()))
+        session.log(now, "磁体子 Agent", "发现撕裂模异常信号（演示注入），磁体约束开始下降。", telemetry_device(device, state, now, utc_timestamp()))
         pulse.shutdown_at = pulse.elapsed(now)
         pulse.ramp_down_seconds = PROTECTIVE_RAMP_SECONDS
         state.demo_fault = True
@@ -290,13 +353,6 @@ def stop_demo(run_id: str):
             state.demo_cycle = 0
             state.demo_fault = False
             state.record_change()
-        # 全系统演示结束：能源侧的注入扰动与装置外部故障一并撤销，避免演示停止后仍有事件在跑
-        try:
-            from .energy import runtime as energy_runtime
-
-            energy_runtime.clear_events()
-        except Exception:
-            pass
         clear_external_faults_locked()
         session.log(now, "系统", "结束本次演示，断开虚拟并网。")
         frame_at(session, now)

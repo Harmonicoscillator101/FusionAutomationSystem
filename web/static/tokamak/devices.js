@@ -19,8 +19,10 @@ async function getJson(url, options) {
       if (url.endsWith("/pulse/start")) message = "当前脉冲或冷却尚未结束。";
       if (url.endsWith("/pulse/stop")) message = "当前阶段无法提前结束脉冲。";
     }
-    throw new Error(message);
+    if (response.status === 503 && options?.method === "DELETE") message = "暂时无法保存装置目录，请重试。";
+    throw Object.assign(new Error(message), { status: response.status });
   }
+  if (response.status === 204) return;
   return response.json();
 }
 
@@ -56,7 +58,11 @@ function connectState(endpoint, initial, render) {
           }
         }
       }
-    } catch {
+    } catch (error) {
+      if (error.status === 404) {
+        window.location.replace("/digital-twin");
+        return;
+      }
       if (!writing) {
         connectionLost = true;
         showStatus("暂时无法同步装置状态，正在重试。");
@@ -122,6 +128,59 @@ function addDeviceLink(device, selectedId) {
   link.append(name, description);
   item.append(link);
   element("device-list").append(item);
+}
+
+function connectDirectory(devices, selectedId) {
+  const list = element("device-list");
+  const catalogKey = items => items.map(device => device.id).join("/");
+  let latest = catalogKey(devices);
+  devices.forEach(device => addDeviceLink(device, selectedId));
+
+  async function poll() {
+    try {
+      if (!document.hidden) {
+        const devices = await getJson(catalogApi);
+        if (selectedId && !devices.some(device => device.id === selectedId)) {
+          window.location.replace("/digital-twin");
+          return;
+        }
+        const key = catalogKey(devices);
+        if (key !== latest) {
+          latest = key;
+          list.replaceChildren();
+          devices.forEach(device => addDeviceLink(device, selectedId));
+        }
+      }
+    } catch {
+      // Keep the last directory visible until the next successful refresh.
+    }
+    window.setTimeout(poll, 1000);
+  }
+  window.setTimeout(poll, 1000);
+}
+
+function mountDeleteButton(device) {
+  if (!device.removable) return;
+  const button = element("delete-device");
+  const status = element("delete-status");
+  button.hidden = false;
+  button.addEventListener("click", async () => {
+    if (!window.confirm(`删除「${device.name}」？装置将从目录、AI Mission 和供电图移除。`)) return;
+    button.disabled = true;
+    status.hidden = true;
+    try {
+      await getJson(device.state_url, { method: "DELETE" });
+      window.location.replace("/digital-twin");
+    } catch (error) {
+      if (error.status === 404) {
+        window.location.replace("/digital-twin");
+        return;
+      }
+      status.textContent = error.message;
+      status.hidden = false;
+      button.disabled = false;
+    }
+  });
 }
 
 function mountDeviceForm() {
@@ -201,7 +260,7 @@ function mountDeviceForm() {
 async function start() {
   const devices = await getJson(catalogApi);
   const selectedId = window.location.pathname.split("/").filter(Boolean)[1];
-  for (const device of devices) addDeviceLink(device, selectedId);
+  connectDirectory(devices, selectedId);
   element("device-directory").hidden = false;
   mountDeviceForm();
   if (!selectedId) {
@@ -210,10 +269,15 @@ async function start() {
   }
 
   const selected = devices.find(device => device.id === selectedId);
+  if (!selected) {
+    window.location.replace("/digital-twin");
+    return;
+  }
   element("page-title").textContent = selected.name;
   document.title = `${selected.name} · FAS`;
   element("device-description").textContent = selected.description;
   element("device-intro").hidden = false;
+  mountDeleteButton(selected);
   if (selected.model === null) {
     element("pending-model").hidden = false;
   } else {
@@ -236,6 +300,10 @@ async function start() {
 }
 
 start().catch(error => {
+  if (error.status === 404 && window.location.pathname !== "/digital-twin") {
+    window.location.replace("/digital-twin");
+    return;
+  }
   element("page-status").textContent = `装置加载失败。${error.message} 请刷新重试。`;
   console.error(error);
 });

@@ -22,17 +22,30 @@ class NetworkPageTest(unittest.TestCase):
 
     def test_network_html_references_assets(self) -> None:
         content = (ROOT / "web" / "network.html").read_text(encoding="utf-8")
-        for asset in ("/static/base.css", "/static/network/page.css", "/static/network/page.js"):
+        for asset in ("/static/tech.css", "/static/supply/page.css", "/static/supply/page.js"):
             self.assertIn(asset, content)
 
     def test_network_html_has_required_ids(self) -> None:
         content = (ROOT / "web" / "network.html").read_text(encoding="utf-8")
-        for element_id in ("grid-map", "map-lines", "map-nodes", "station-list", "net-curtail", "view-toggle", "map-note"):
+        for element_id in (
+            "supply-diagram", "supply-devices", "supply-total", "vpp-supply",
+            "city-demand", "city-detail", "supply-note",
+        ):
             self.assertIn(f'id="{element_id}"', content)
 
     def test_network_html_uses_shared_dark_theme(self) -> None:
         content = (ROOT / "web" / "network.html").read_text(encoding="utf-8")
         self.assertIn("/static/tech.css", content)
+
+    def test_network_page_fetches_supply_data(self) -> None:
+        script = (ROOT / "web" / "static" / "supply" / "page.js").read_text(encoding="utf-8")
+        self.assertIn('fetch("/api/demo/supply"', script)
+        self.assertIn("虚拟并网点", (ROOT / "web" / "network.html").read_text(encoding="utf-8"))
+
+    def test_energy_and_network_templates_stay_in_sync(self) -> None:
+        energy = (ROOT / "web" / "energy.html").read_bytes()
+        network = (ROOT / "web" / "network.html").read_bytes()
+        self.assertEqual(energy, network)
 
     def test_china_outline_asset_is_bundled(self) -> None:
         geo = ROOT / "web" / "static" / "geo" / "china.js"
@@ -40,12 +53,6 @@ class NetworkPageTest(unittest.TestCase):
         text = geo.read_text(encoding="utf-8")
         self.assertIn("export const CHINA", text)
         self.assertGreater(len(text), 30000, "省级边界点太少，可能被误删")
-
-    def test_network_page_imports_china_outline(self) -> None:
-        script = (ROOT / "web" / "static" / "network" / "page.js").read_text(encoding="utf-8")
-        self.assertIn('from "/static/geo/china.js"', script)
-        self.assertIn("treePositions", script)
-        self.assertIn("applyFx", script)
 
 
 if __name__ == "__main__":
