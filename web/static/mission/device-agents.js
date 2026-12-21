@@ -5,6 +5,8 @@ const element = id => document.getElementById(id);
 const api = "/api/device-agents";
 const selector = element("monitored-device");
 const fault = element("live-fault");
+const severity = element("fault-severity");
+const eventSources = { operator: "操作员触发", agent: "Agent 自动检测" };
 const titles = {
   magnet: "磁体子 Agent", thermal: "热子 Agent", electrical: "电力子 Agent", safety: "安全子 Agent",
 };
@@ -12,7 +14,7 @@ const symbols = { magnet: "磁", thermal: "热", electrical: "电", safety: "安
 const viewNames = { live: "实时协作", replay: "决策回放", guide: "演示说明" };
 const statusLabels = {
   reference: "平衡参考值", fault_signal: "收到异常信号", tracking: "读取模型数据",
-  monitoring: "监控中", protecting: "保护已触发",
+  monitoring: "监控中", warning: "预警观察", protecting: "保护已触发",
 };
 const metricSpecs = {
   fuel: ["实际燃料", value => ({ dt: "D–T", dhe3: "D–³He" })[value]],
@@ -25,7 +27,8 @@ const metricSpecs = {
   axial_field_scale_t: ["轴向磁场尺度", "T"],
   plasma_current_ma: ["等离子体电流", "MA"],
   field_periods: ["场周期数", ""],
-  tearing_mode_injected: ["撕裂模演示信号", value => value ? "已注入" : "未注入"],
+  tearing_mode_injected: ["撕裂模演示信号", value => value ? "已发现" : "未发现"],
+  mock_tearing_signal: ["Mock 撕裂模信号（0–1）", ""],
   electron_temperature_kev: ["中心电子温度 Tₑ", "keV"],
   ion_temperature_kev: ["中心离子温度 Tᵢ", "keV"],
   plasma_thermal_energy_mj: ["等离子体热储能", "MJ"],
@@ -117,7 +120,7 @@ function renderEvents(snapshot, deviceId) {
     const time = document.createElement("span");
     time.textContent = `${event.time_seconds.toFixed(1)} 演示秒`;
     const actor = document.createElement("strong");
-    actor.textContent = event.actor;
+    actor.textContent = event.source ? `${event.actor} · ${eventSources[event.source]}` : event.actor;
     const detail = document.createElement("span");
     detail.textContent = event.event;
     item.append(time, actor, detail);
@@ -142,7 +145,7 @@ function renderReplay(device) {
   element("replay-body").hidden = !event;
   if (!event) return;
   element("replay-time").textContent = `${event.time_seconds.toFixed(1)} 演示秒`;
-  element("replay-title").textContent = event.actor;
+  element("replay-title").textContent = event.source ? `${event.actor} · ${eventSources[event.source]}` : event.actor;
   element("replay-detail").textContent = event.event;
   const range = element("replay-range");
   range.max = recordedEvents.length - 1;
@@ -158,6 +161,7 @@ function renderReplay(device) {
     ion_temperature_kev: frame.actual_inputs.ti,
     electron_density_1e19_m3: frame.actual_inputs.ne,
     gross_electric_mwe: frame.gross_electric_mwe,
+    net_electric_mwe: frame.net_electric_mwe,
   } : {});
   [...element("replay-list").querySelectorAll("button")].forEach((button, index) => {
     if (index === replayIndex) button.setAttribute("aria-current", "step");
@@ -256,8 +260,8 @@ function render(snapshot, busy) {
     if (entry.device.id === selected) button.setAttribute("aria-current", "true");
     else button.removeAttribute("aria-current");
     const protection = entry.plasma.status === "protecting";
-    status.textContent = protection ? "保护" : phases[entry.phase];
-    status.classList.toggle("warning", protection);
+    status.textContent = protection ? "保护" : entry.tearing_warning ? "预警" : phases[entry.phase];
+    status.classList.toggle("warning", protection || entry.tearing_warning);
   }
   const previousEventKey = eventKey;
   renderEvents(snapshot, selected);
@@ -266,13 +270,24 @@ function render(snapshot, busy) {
     if (view === "replay") renderReplay(device);
   }
 
-  const available = snapshot.active && device.type === "tokamak" &&
-    !snapshot.devices.some(({ plasma }) => plasma.status === "protecting");
-  fault.hidden = !available;
+  const activeTokamak = snapshot.active && device.type === "tokamak";
+  const manual = activeTokamak && snapshot.scenario === "manual" && !snapshot.protection_used;
+  element("fault-controls").hidden = !manual;
+  severity.options[0].disabled = frame.tearing_warning;
+  if (frame.tearing_warning) severity.value = "protection";
+  severity.disabled = busy || !frame.can_inject_tearing_mode;
   fault.disabled = busy || !frame.can_inject_tearing_mode;
   const hint = element("fault-hint");
-  hint.hidden = !available || frame.can_inject_tearing_mode;
-  hint.textContent = "当前装置进入平顶后可注入一次演示事件。";
+  hint.hidden = !activeTokamak;
+  if (snapshot.scenario === "auto_tearing_mode") {
+    hint.textContent = "托卡马克 01 进入平顶后，Agent 根据 Mock 信号自动预警和保护。";
+  } else if (snapshot.protection_used) {
+    hint.textContent = "本轮保护已触发。重新启动演示可再测试一次。";
+  } else if (frame.tearing_warning) {
+    hint.textContent = "轻度预警期间保持当前工况，可升级为严重异常。";
+  } else {
+    hint.textContent = "平顶期可触发撕裂模。轻度异常只上报，严重异常触发保护。";
+  }
 }
 
 selector.addEventListener("change", () => selectDevice(selector.value));
@@ -316,6 +331,6 @@ showView();
 connectDemo({
   readUrl: api,
   commandUrl: (action, snapshot) =>
-    `${api}/${encodeURIComponent(selected)}/${action}?run_id=${encodeURIComponent(snapshot.run_id)}`,
+    `${api}/${encodeURIComponent(selected)}/${action}?run_id=${encodeURIComponent(snapshot.run_id)}&severity=${severity.value}`,
   controls: { "tearing-mode": fault }, render, status: element("live-error"),
 });

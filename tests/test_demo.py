@@ -83,6 +83,49 @@ class DemoFlowTest(unittest.TestCase):
         ))
         self.assertLess(after["grid"]["generation_mw"], before["grid"]["generation_mw"])
 
+    def test_manual_warning_keeps_power_and_allows_later_protection(self) -> None:
+        demo.start_demo()
+        run = demo.run
+        now = run.started + 11
+        before = demo.frame_at(run, now)
+        with patch.object(demo, "monotonic", return_value=now):
+            warning = demo.inject_tearing_mode(run.id, severity="warning")
+        self.assertEqual(warning["risk"]["state"], "warning")
+        self.assertEqual(warning["grid"]["generation_mw"], before["grid"]["generation_mw"])
+        self.assertIsNone(run.fault_at)
+        with patch.object(device_agents, "monotonic", return_value=now):
+            agent = device_agents.read_device_agent("tokamak-01")
+        self.assertEqual(agent["plasma"]["status"], "warning")
+        self.assertEqual(demo.read_supply()["risk"], warning["risk"])
+        cleared = demo.frame_at(run, now + demo.WARNING_SECONDS)
+        self.assertEqual(cleared["risk"]["state"], "monitoring")
+        self.assertEqual(cleared["events"][-1]["event_id"], warning["risk"]["event_id"])
+        with patch.object(demo, "monotonic", return_value=now + demo.WARNING_SECONDS):
+            protected = demo.inject_tearing_mode(run.id)
+        self.assertEqual(protected["risk"]["state"], "protection")
+        self.assertEqual(protected["risk"]["source"], "operator")
+
+    def test_mock_scenario_warns_and_protects_after_sustained_threshold(self) -> None:
+        demo.start_demo(demo.DemoStartSettings(demand_mw=6, scenario="auto_tearing_mode"))
+        run = demo.run
+        warning = demo.frame_at(run, run.started + 13)
+        self.assertEqual(warning["risk"]["state"], "warning")
+        self.assertEqual(warning["risk"]["source"], "agent")
+        with patch.object(demo, "monotonic", return_value=run.started + 13):
+            with self.assertRaises(HTTPException) as injection:
+                demo.inject_tearing_mode(run.id)
+        self.assertEqual(injection.exception.status_code, 409)
+        self.assertEqual(demo.frame_at(run, run.started + 14.5)["risk"]["state"], "warning")
+        self.assertEqual(demo.frame_at(run, run.started + 15)["risk"]["state"], "warning")
+        protected = demo.frame_at(run, run.started + 15.5)
+        self.assertEqual(protected["risk"]["state"], "protection")
+        self.assertEqual(protected["risk"]["event_id"], warning["risk"]["event_id"])
+        after = demo.frame_at(run, run.started + 18.5)
+        self.assertLess(after["grid"]["generation_mw"], warning["grid"]["generation_mw"])
+        self.assertGreater(after["grid"]["shortfall_mw"], warning["grid"]["shortfall_mw"])
+        self.assertEqual(after["events"][-1]["source"], "agent")
+        self.assertEqual(after["events"][-1]["snapshot"]["net_electric_mwe"], 0)
+
     def test_set_demand_manual_stays_fixed_then_preset_updates(self) -> None:
         demo.start_demo()
         run = demo.run

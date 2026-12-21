@@ -37,9 +37,15 @@ def monitor_device(frame, session):
     outputs = frame["outputs"]
     participation = frame.get("demo")
     affected = bool(participation and participation["fault"])
+    in_demo = bool(session and session.active and participation and participation["run_id"] == session.id)
+    incident = session.tearing_mode if in_demo else None
+    warning = bool(incident and incident.device_id == prefix and incident.severity == "warning")
+    mock_target = in_demo and session.scenario == "auto_tearing_mode" and prefix == demo.FAULT_DEVICE
     magnet = magnetic_reference(device["model"]).copy()
     if device["type"] == "tokamak":
-        magnet["tearing_mode_injected"] = affected
+        magnet["tearing_mode_injected"] = warning or affected
+    if mock_target:
+        magnet["mock_tearing_signal"] = round(session.mock_signal, 3)
     electrical = {
         "gross_electric_mwe": outputs["gross_electric_mwe"],
         "net_electric_mwe": outputs["net_electric_mwe"],
@@ -53,7 +59,7 @@ def monitor_device(frame, session):
                 "parameters": parameters}
 
     children = [
-        child("magnet", "fault_signal" if affected else "reference", magnet),
+        child("magnet", "fault_signal" if warning or affected else "reference", magnet),
         child("thermal", "tracking", {
             "electron_temperature_kev": actual["te"], "ion_temperature_kev": actual["ti"],
             "plasma_thermal_energy_mj": outputs["plasma_thermal_energy_mj"],
@@ -67,7 +73,8 @@ def monitor_device(frame, session):
         "device": device, "sampled_at": frame["sampled_at"], "revision": frame["revision"],
         "phase": phase, "run_id": participation["run_id"] if participation else None,
         "plasma": {
-            "id": parent_id, "role": "plasma", "status": "protecting" if affected else "monitoring",
+            "id": parent_id, "role": "plasma",
+            "status": "protecting" if affected else "warning" if warning else "monitoring",
             "parameters": {
                 "fuel": actual["fuel"], "electron_density_1e19_m3": actual["ne"],
                 "fusion_mw": outputs["fusion_mw"], "neutron_mw": outputs["neutron_mw"],
@@ -75,8 +82,10 @@ def monitor_device(frame, session):
             "children": children,
         },
         "can_inject_tearing_mode": bool(
-            session and session.active and participation and phase == "flat_top" and session.fault_at is None
+            in_demo and session.scenario == "manual" and phase == "flat_top" and session.fault_at is None
+            and (incident is None or warning)
         ),
+        "tearing_warning": warning,
     }
 
 
@@ -89,6 +98,8 @@ def list_device_agents():
             "sampled_at": sampled_at,
             "run_id": session.id if session else None,
             "active": bool(session and session.active),
+            "scenario": session.scenario if session and session.active else None,
+            "protection_used": bool(session and session.active and session.fault_at is not None),
             "devices": [monitor_device(frame, session) for frame in telemetry_frames(now, sampled_at)],
             "events": session.events.copy() if session else [],
         }
@@ -103,6 +114,6 @@ def read_device_agent(device_id: str):
 
 
 @router.post("/{device_id}/tearing-mode")
-def inject_device_fault(device_id: str, run_id: str):
-    demo.inject_tearing_mode(run_id, device_id)
+def inject_device_fault(device_id: str, run_id: str, severity: demo.TearingSeverity = "protection"):
+    demo.inject_tearing_mode(run_id, device_id, severity)
     return list_device_agents()

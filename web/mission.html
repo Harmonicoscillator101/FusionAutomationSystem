@@ -45,7 +45,13 @@
             <section class="panel plasma" aria-labelledby="plasma-title">
               <div class="panel-heading">
                 <div><h2 id="plasma-title">等离子体 Agent</h2><p id="plasma-status"></p></div>
-                <button id="live-fault" class="button fault" type="button" hidden disabled>注入撕裂模事件</button>
+                <div id="fault-controls" hidden>
+                  <label for="fault-severity">撕裂模场景<select id="fault-severity">
+                    <option value="warning">轻度异常</option>
+                    <option value="protection">严重异常</option>
+                  </select></label>
+                  <button id="live-fault" class="button fault" type="button" disabled>触发事件</button>
+                </div>
               </div>
               <dl id="plasma-parameters" class="parameters"></dl>
               <p id="fault-hint" hidden></p>
@@ -57,7 +63,7 @@
           </div>
           <aside class="panel events" aria-labelledby="live-events-title">
             <div class="panel-heading"><h2 id="live-events-title">装置事件</h2><span class="event-count" id="event-count"></span></div>
-            <p id="live-events-empty">当前没有保护事件。</p>
+            <p id="live-events-empty">当前没有装置事件。</p>
             <ol id="live-events"></ol>
             <button class="button" id="open-replay" type="button" data-view="replay" disabled>查看完整回放</button>
           </aside>
@@ -100,7 +106,7 @@
             <ol>
               <li>在<a href="/#system-demo">首页</a>选择预设或手动用电需求，并启动演示。</li>
               <li>在实时协作中选择一台托卡马克，查看等离子体和四个子 Agent 的参数。</li>
-              <li>进入平顶后注入撕裂模，观察保护锁定与功率下降，再打开决策回放。</li>
+              <li>手动场景在平顶期可触发轻度或严重事件。自动场景由 Agent 检测托卡马克 01 的 Mock 信号。打开决策回放查看事件来源和处置。</li>
             </ol>
           </section>
           <section class="panel">

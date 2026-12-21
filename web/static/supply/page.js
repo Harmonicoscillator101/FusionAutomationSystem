@@ -43,8 +43,10 @@ function render(data) {
   element("supply-gap").textContent = active ? power(city.shortfall_mw) : "—";
   element("supply-gap").classList.toggle("alert", active && city.shortfall_mw > 0.0005);
   const risk = active ? data.risk : null;
-  element("supply-risk").textContent = active ? (risk.state === "protection" ? "保护降功率" : "监测中") : "—";
-  element("supply-risk").classList.toggle("alert", Boolean(risk && risk.state === "protection"));
+  const riskLabel = element("supply-risk");
+  riskLabel.textContent = active ? ({ protection: "保护降功率", warning: "撕裂模预警" }[risk.state] ?? "监测中") : "—";
+  riskLabel.classList.toggle("alert", risk?.state === "protection");
+  riskLabel.classList.toggle("warning", risk?.state === "warning");
 
   element("device-count").textContent = `${data.devices.length} 台`;
   element("supply-devices").replaceChildren(...data.devices.map(deviceCard));
@@ -58,7 +60,7 @@ function render(data) {
   element("city-detail").textContent = active
     ? `${modeLabel(city.demand_mode)} · 缺口 ${power(city.shortfall_mw)}`
     : "演示未启动，等待首页设置需求";
-  element("supply-note").textContent = active && risk.state === "protection"
+  element("supply-note").textContent = active && risk.event
     ? `风险摘要：${risk.summary}`
     : active
       ? "电网层直接汇总数字孪生上报的实时净出力，需求在首页设定后保持固定。"

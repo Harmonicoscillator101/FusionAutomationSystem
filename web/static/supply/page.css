@@ -40,6 +40,7 @@ body { min-height: 100vh; overflow-x: hidden; }
   font-size: clamp(1.02rem, 1.8vw, 1.4rem); font-weight: 600; line-height: 1.3;
 }
 .supply-metrics strong.alert { color: var(--red); }
+.supply-metrics strong.warning { color: var(--amber); }
 
 .supply-panel { padding: 1rem 1.1rem 1.15rem; border: 1px solid var(--line); background: var(--panel); border-radius: 3px; }
 .panel-heading { margin-bottom: .9rem; }

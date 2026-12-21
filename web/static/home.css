@@ -51,6 +51,7 @@ h1 { margin: 0; color: #f2fbf8; font-size: clamp(1.7rem, 5vw, 3rem); line-height
 .demo-metrics dt { color: var(--muted); font-size: .78rem; }
 .demo-metrics dd { margin: .3rem 0 0; color: var(--cyan); font-size: clamp(.9rem, 2vw, 1.28rem); font-weight: 650; font-variant-numeric: tabular-nums; }
 .demo .demo-alert, .demo-error { color: var(--red); }
+.demo .demo-warning { color: var(--amber); }
 .demo-chart { display: block; width: 100%; height: clamp(10rem, 24vw, 15rem); margin-top: .7rem; border: 1px solid var(--line); background: var(--bg-2); }
 #demo-balance { margin-top: .95rem; }
 .demo-chart-key { display: flex; flex-wrap: wrap; gap: .3rem 1rem; margin: .45rem 0 0; padding: 0; list-style: none; color: var(--muted); font-size: .78rem; }

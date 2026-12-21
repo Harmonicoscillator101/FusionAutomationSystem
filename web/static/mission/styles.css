@@ -50,6 +50,8 @@ select, .button { border: 1px solid #54685b; border-radius: 5px; background: #20
 .button:disabled { opacity: 0.55; cursor: default; }
 .button-accent, .button-accent:hover:not(:disabled) { background: var(--green); border-color: var(--green); color: #17200f; }
 .fault { color: var(--warning); border-color: #79583d; background: #35291f; }
+#fault-controls { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; }
+#fault-controls label { display: grid; gap: .2rem; color: var(--muted); font-size: .78rem; }
 :focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
 .panel { min-width: 0; padding: 1.1rem 1.25rem; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 .activity-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(13.5rem, 17rem); gap: 1rem; align-items: start; }

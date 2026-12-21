@@ -37,6 +37,10 @@
       </div>
       <p class="demo-error" id="demo-error" role="status" hidden></p>
       <div class="demand-settings" aria-label="设置城市用电需求">
+        <label for="demo-scenario">演示场景<select id="demo-scenario" disabled>
+          <option value="manual">手动触发</option>
+          <option value="auto_tearing_mode">撕裂模逐步加重（Mock）</option>
+        </select></label>
         <label for="demand-mode">需求设置<select id="demand-mode" disabled>
           <option value="preset">使用预设</option>
           <option value="manual">手动输入</option>

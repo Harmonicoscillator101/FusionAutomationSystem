@@ -14,7 +14,7 @@ from .digital_twin import (
     current_state, device_metadata, state_lock, telemetry_device, utc_timestamp,
 )
 from .plasma import calculate_outputs, equilibrium_volumes
-from .tokamak_pulse import TokamakPulse
+from .tokamak_pulse import RAMP_UP_SECONDS, TokamakPulse
 
 
 router = APIRouter(prefix="/api/demo")
@@ -25,12 +25,31 @@ PRESET_DEMAND_FRACTION = 0.95
 PROTECTIVE_RAMP_SECONDS = 3
 TICK_SECONDS = SAMPLE_INTERVAL_SECONDS
 HISTORY_SECONDS = 90
+WARNING_SECONDS = 5
+MOCK_SIGNAL_RISE_SECONDS = 6
+MOCK_WARNING_THRESHOLD = 0.35
+MOCK_PROTECTION_THRESHOLD = 0.70
+MOCK_PROTECTION_DWELL_SECONDS = 1
+TearingSeverity = Literal["warning", "protection"]
 
 
 class DemandSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     demand_mw: Annotated[float, Field(ge=0, le=1000, allow_inf_nan=False)] | None = None
+
+
+class DemoStartSettings(DemandSettings):
+    scenario: Literal["manual", "auto_tearing_mode"] = "manual"
+
+
+@dataclass
+class TearingModeEvent:
+    device_id: str
+    source: Literal["operator", "agent"]
+    id: str = field(default_factory=lambda: uuid4().hex)
+    warning_until: float | None = None
+    severity: TearingSeverity = "warning"
 
 
 @dataclass
@@ -42,20 +61,27 @@ class DemoRun:
     sampled_at: float
     active: bool = True
     fault_at: float | None = None
-    fault_device_id: str | None = None
     fault_output_logged: bool = False
+    scenario: Literal["manual", "auto_tearing_mode"] = "manual"
+    tearing_mode: TearingModeEvent | None = None
+    mock_signal: float = 0.0
+    mock_threshold_since: float | None = None
     events: list[dict] = field(default_factory=list)
     history: deque[tuple[float, float, float]] = field(default_factory=lambda: deque(maxlen=200))
     latest: dict = field(default_factory=dict)
 
-    def log(self, now: float, actor: str, event: str, frame: dict | None = None):
+    def log(self, now: float, actor: str, event: str, frame: dict | None = None, incident: TearingModeEvent | None = None):
         self.events.append({
             "time_seconds": now - self.started, "actor": actor, "event": event,
             "device_id": frame["device"]["id"] if frame else None,
+            **({
+                "event_id": incident.id, "source": incident.source, "severity": incident.severity,
+            } if incident else {}),
             "snapshot": {
                 "phase": frame["phase"], "revision": frame["revision"],
                 "actual_inputs": frame["actual_inputs"],
                 "gross_electric_mwe": frame["outputs"]["gross_electric_mwe"],
+                "net_electric_mwe": frame["outputs"]["net_electric_mwe"],
                 "restart_locked": frame.get("demo", {}).get("fault", False),
             } if frame else None,
         })
@@ -118,6 +144,53 @@ def connect_device(session: DemoRun, device, state: DeviceState, now: float):
         state.record_change()
 
 
+def start_tearing_warning(session: DemoRun, frame, now: float, source: Literal["operator", "agent"]):
+    incident = TearingModeEvent(
+        frame["device"]["id"], source,
+        warning_until=now + WARNING_SECONDS if source == "operator" else None,
+    )
+    session.tearing_mode = incident
+    message = ("操作员注入轻度撕裂模信号。" if source == "operator"
+               else "检测到 Mock 撕裂模信号超过预警阈值。")
+    session.log(now, "磁体子 Agent", message, frame, incident)
+    session.log(now, "等离子体 Agent", "已上报预警，保持当前工况并持续观察。", frame, incident)
+
+
+def protect_from_tearing_mode(session: DemoRun, device, state: DeviceState, now: float, frame, incident: TearingModeEvent):
+    incident.severity = "protection"
+    session.tearing_mode = incident
+    message = ("发现撕裂模异常信号（操作员注入）。" if incident.source == "operator"
+               else "Mock 撕裂模信号持续超过保护阈值。")
+    session.log(now, "磁体子 Agent", message, frame, incident)
+    state.pulse.shutdown_at = state.pulse.elapsed(now)
+    state.pulse.ramp_down_seconds = PROTECTIVE_RAMP_SECONDS
+    state.demo_fault = True
+    state.record_change()
+    session.fault_at = now
+    protected = telemetry_device(device, state, now, frame["sampled_at"])
+    session.log(now, "安全子 Agent", "触发模拟保护降功率，锁定后续脉冲。", protected, incident)
+    session.log(now, "等离子体 Agent", "已进入保护降功率，持续跟踪温度、热储能与电功率。", protected, incident)
+    return protected
+
+
+def observe_mock_signal(session: DemoRun, device, state: DeviceState, now: float, frame):
+    if frame["phase"] != "flat_top":
+        session.mock_signal = 0.0
+        session.mock_threshold_since = None
+        return frame
+    flat_top_seconds = frame["pulse"]["elapsed_seconds"] - RAMP_UP_SECONDS
+    session.mock_signal = min(1.0, flat_top_seconds / MOCK_SIGNAL_RISE_SECONDS)
+    if session.mock_signal >= MOCK_WARNING_THRESHOLD and session.tearing_mode is None:
+        start_tearing_warning(session, frame, now, "agent")
+    if session.mock_signal < MOCK_PROTECTION_THRESHOLD:
+        session.mock_threshold_since = None
+    elif session.mock_threshold_since is None:
+        session.mock_threshold_since = now
+    elif now - session.mock_threshold_since >= MOCK_PROTECTION_DWELL_SECONDS:
+        return protect_from_tearing_mode(session, device, state, now, frame, session.tearing_mode)
+    return frame
+
+
 def collect(session: DemoRun, now: float):
     readings = []
     sampled_at = utc_timestamp()
@@ -134,9 +207,17 @@ def collect(session: DemoRun, now: float):
         frame = telemetry_device(device, state, now, sampled_at)
         if joined:
             session.log(now, "系统", f"{device['name']} 已加入演示，开始采集装置工况。", frame)
+        if session.scenario == "auto_tearing_mode" and device["id"] == FAULT_DEVICE and session.fault_at is None:
+            frame = observe_mock_signal(session, device, state, now, frame)
+        incident = session.tearing_mode
+        if incident and incident.device_id == device["id"] and incident.severity == "warning":
+            expired = incident.warning_until is not None and now >= incident.warning_until
+            if expired or frame["phase"] != "flat_top":
+                session.log(now, "磁体子 Agent", "预警结束，恢复常规监测。", frame, incident)
+                session.tearing_mode = None
         if state.demo_fault and not session.fault_output_logged and frame["phase"] in ("cooldown", "protected"):
             session.fault_output_logged = True
-            session.log(now, "电力子 Agent", "装置毛电功率已降到零，保护锁定继续生效。", frame)
+            session.log(now, "电力子 Agent", "装置毛电功率已降到零，保护锁定继续生效。", frame, incident)
         readings.append({
             "id": device["id"], "name": device["name"], "type_label": device["type_label"],
             "phase": frame["phase"], "sampled_at": frame["sampled_at"],
@@ -168,20 +249,24 @@ def frame_at(session: DemoRun, now: float, readings=None):
         while elapsed - session.history[0][0] > HISTORY_SECONDS:
             session.history.popleft()
 
-    fault_device = next((device for device in readings if device["id"] == session.fault_device_id), None)
-    protecting = fault_device is not None
+    incident = session.tearing_mode
+    fault_device = next((device for device in readings if incident and device["id"] == incident.device_id), None)
     if session.active:
         risk = {
-            "state": "protection" if protecting else "monitoring",
-            "device_id": fault_device["id"] if protecting else None,
-            "device_name": fault_device["name"] if protecting else None,
-            "event": "tearing_mode" if protecting else None,
-            "summary": (
-                f"{fault_device['name']} · 撕裂模保护降功率，出力随装置工况下降"
-                if protecting else "无保护事件，持续监测装置工况"
-            ),
+            "state": "monitoring",
+            "device_id": None,
+            "device_name": None,
+            "event": None,
+            "summary": "持续监测装置工况",
             "fault_time_seconds": session.fault_at - session.started if session.fault_at is not None else None,
         }
+        if fault_device:
+            label = "撕裂模预警，保持当前工况" if incident.severity == "warning" else "撕裂模保护降功率"
+            risk.update(
+                state=incident.severity, device_id=fault_device["id"], device_name=fault_device["name"],
+                event="tearing_mode", event_id=incident.id, source=incident.source,
+                summary=f"{fault_device['name']} · {label}",
+            )
     else:
         risk = {
             "state": "standby",
@@ -193,6 +278,7 @@ def frame_at(session: DemoRun, now: float, readings=None):
         }
     session.latest = {
         "run_id": session.id, "active": session.active, "elapsed_seconds": elapsed,
+        "scenario": session.scenario,
         "time_basis": "demo_seconds", "devices": readings,
         "grid": {
             "city": CITY_NAME,
@@ -281,7 +367,7 @@ def read_supply():
 
 
 @router.post("/start")
-def start_demo(settings: DemandSettings | None = None):
+def start_demo(settings: DemoStartSettings | None = None):
     global run
     with state_lock:
         now = monotonic()
@@ -291,7 +377,7 @@ def start_demo(settings: DemandSettings | None = None):
         if any(state.pulse and state.pulse.elapsed(now) < state.pulse.duration for _, state in devices):
             raise HTTPException(409, "有装置正在独立运行脉冲。请结束该脉冲并等冷却完成。")
         demand, mode = demand_value(settings, devices)
-        session = DemoRun(uuid4().hex, now, demand, mode, now)
+        session = DemoRun(uuid4().hex, now, demand, mode, now, scenario=getattr(settings, "scenario", "manual"))
         for device, state in devices:
             connect_device(session, device, state, now)
         run = session
@@ -316,27 +402,34 @@ def set_demand(run_id: str, settings: DemandSettings):
 
 
 @router.post("/{run_id}/tearing-mode")
-def inject_tearing_mode(run_id: str, device_id: str = FAULT_DEVICE):
+def inject_tearing_mode(
+    run_id: str, device_id: str = FAULT_DEVICE, severity: TearingSeverity = "protection",
+):
     with state_lock:
         session = active_run(run_id)
         now = monotonic()
         device = device_metadata(device_id)
         state = current_state(device)
         pulse = state.pulse
+        if session.scenario != "manual":
+            raise HTTPException(409, "当前演示由 Agent 自动检测撕裂模。")
         if session.fault_at is not None:
             raise HTTPException(409, "本轮已经注入过撕裂模事件。")
         if state.demo_run_id != run_id or pulse is None or pulse.phase(pulse.elapsed(now))[0] != "flat_top":
             raise HTTPException(409, "选择一台已进入平顶的演示托卡马克。")
-        session.log(now, "磁体子 Agent", "发现撕裂模异常信号（演示注入），磁体约束开始下降。", telemetry_device(device, state, now, utc_timestamp()))
-        pulse.shutdown_at = pulse.elapsed(now)
-        pulse.ramp_down_seconds = PROTECTIVE_RAMP_SECONDS
-        state.demo_fault = True
-        state.record_change()
-        session.fault_at = now
-        session.fault_device_id = device_id
-        protected = telemetry_device(device, state, now, utc_timestamp())
-        session.log(now, "安全子 Agent", "触发模拟保护降功率，锁定后续脉冲。", protected)
-        session.log(now, "等离子体 Agent", "已进入保护降功率，持续跟踪温度、热储能与电功率。", protected)
+        incident = session.tearing_mode
+        if incident and incident.warning_until is not None and now < incident.warning_until and incident.device_id in DEVICES:
+            if severity == "warning" or device_id != incident.device_id:
+                raise HTTPException(409, "已有一条撕裂模预警，请等预警结束或升级同一装置的事件。")
+        else:
+            incident = None
+        frame = telemetry_device(device, state, now, utc_timestamp())
+        if severity == "warning":
+            start_tearing_warning(session, frame, now, "operator")
+        else:
+            protect_from_tearing_mode(
+                session, device, state, now, frame, incident or TearingModeEvent(device_id, "operator")
+            )
         return frame_at(session, now)
 
 

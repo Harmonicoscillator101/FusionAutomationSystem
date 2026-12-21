@@ -6,6 +6,7 @@ const element = id => document.getElementById(id);
 const controls = { start: element("demo-start"), stop: element("demo-stop"), demand: element("demo-apply-demand") };
 const demandMode = element("demand-mode");
 const demandInput = element("demand-input");
+const scenario = element("demo-scenario");
 const canvas = element("demo-power-chart");
 const power = value => value.toFixed(3) + " MW";
 const deviceRows = new Map();
@@ -119,6 +120,8 @@ function render(snapshot, pending) {
   renderDemandSettings(snapshot, pending);
   state = snapshot;
   const { active, run_id: runId, grid, risk } = snapshot;
+  if (active) scenario.value = snapshot.scenario;
+  scenario.disabled = active || pending;
   element("demo-state").textContent = active ? "正在运行 · " + snapshot.elapsed_seconds.toFixed(1) + " 演示秒" :
     runId ? "演示已结束" : "待启动";
   controls.start.hidden = active;
@@ -135,11 +138,11 @@ function render(snapshot, pending) {
   gap.classList.toggle("demo-alert", active && grid.shortfall_mw > 0.0005);
   const riskLabel = element("demo-risk");
   const protection = active && risk.state === "protection";
-  riskLabel.textContent = active
-    ? (protection ? `${risk.device_name || risk.device_id || "装置"} · 撕裂模保护降功率` : "监测中")
-    : "—";
+  const warning = active && risk.state === "warning";
+  riskLabel.textContent = active ? (protection || warning ? risk.summary : "监测中") : "—";
   riskLabel.title = active ? (risk.summary || "") : "";
   riskLabel.classList.toggle("demo-alert", protection);
+  riskLabel.classList.toggle("demo-warning", warning);
   if (active) {
     element("demo-balance").textContent =
       `总毛功率 ${power(grid.gross_mwe)} · 总净出力为各装置实时净出力直接汇总（虚拟并网点）`;
@@ -152,10 +155,11 @@ connectDemo({
   controls, render, status: element("demo-error"),
   commandBody(action) {
     if (action === "stop") return undefined;
-    if (demandMode.value === "preset") return {};
+    const settings = action === "start" ? { scenario: scenario.value } : {};
+    if (demandMode.value === "preset") return settings;
     const value = demandInput.valueAsNumber;
     if (!Number.isFinite(value) || value < 0 || value > 1000) throw new Error("请输入 0 到 1000 之间的用电需求。");
-    return { demand_mw: value };
+    return { ...settings, demand_mw: value };
   },
 });
 new ResizeObserver(() => {
