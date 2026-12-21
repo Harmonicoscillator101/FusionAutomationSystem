@@ -3,3 +3,5 @@ __pycache__/
 *.py[cod]
 .env
 .fas-devices.json
+.fas-ai-audit.jsonl
+.fas-ai-audit*.jsonl

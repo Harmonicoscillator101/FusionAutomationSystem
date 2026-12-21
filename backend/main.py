@@ -7,6 +7,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
+from .ai.routes import router as ai_router
+from .ai.runtime import supervisor_loop
 from .digital_twin import DEVICES, router as digital_twin_router
 from .demo import TICK_SECONDS, router as demo_router, tick
 from .device_agents import router as device_agents_router
@@ -24,6 +26,7 @@ async def update_demo():
 async def lifespan(app):
     async with anyio.create_task_group() as tasks:
         tasks.start_soon(update_demo)
+        tasks.start_soon(supervisor_loop)
         yield
         tasks.cancel_scope.cancel()
 
@@ -62,6 +65,7 @@ app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
 app.include_router(digital_twin_router)
 app.include_router(demo_router)
 app.include_router(device_agents_router)
+app.include_router(ai_router)
 
 
 @app.get("/", include_in_schema=False)

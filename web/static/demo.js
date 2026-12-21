@@ -7,10 +7,70 @@ const controls = { start: element("demo-start"), stop: element("demo-stop"), dem
 const demandMode = element("demand-mode");
 const demandInput = element("demand-input");
 const scenario = element("demo-scenario");
+const autoScenarioOption = scenario.querySelector('option[value="auto_tearing_mode"]');
+const aiModeNote = element("home-ai-mode");
 const canvas = element("demo-power-chart");
 const power = value => value.toFixed(3) + " MW";
 const deviceRows = new Map();
 let state;
+
+function describeHomeAiMode(status) {
+  if (!status || typeof status !== "object") return null;
+  const mode = status.mode === "live" ? "live" : status.mode === "mock" ? "mock" : "";
+  if (!mode) return null;
+  const provider = typeof status.provider === "string" && status.provider.trim()
+    ? (status.provider.trim().toLowerCase() === "deepseek" ? "DeepSeek" : status.provider.trim())
+    : "DeepSeek";
+  const model = typeof status.model === "string" && status.model.trim() ? status.model.trim() : "deepseek-flash";
+  const reason = typeof status.reason === "string" ? status.reason.trim() : "";
+  const fallback = Boolean(status.fallback)
+    || (status.requested_mode === "live" && mode !== "live")
+    || (mode === "live" && (status.configured === false || status.live === false));
+  if (mode === "live" && !fallback && status.configured !== false && status.live !== false) {
+    return {
+      state: "live",
+      option: "撕裂模逐步加重（DeepSeek Agent）",
+      note: `真实 Agent 模式：${provider} · ${model}`,
+      warning: false,
+    };
+  }
+  if (fallback) {
+    return {
+      state: "fallback",
+      option: "撕裂模逐步加重（Mock）",
+      note: `Mock 确定性回退：${reason || "真实模型不可用"}`,
+      warning: true,
+    };
+  }
+  return {
+    state: "mock",
+    option: "撕裂模逐步加重（Mock）",
+    note: "Mock 模式：未配置真实模型（使用确定性规则）",
+    warning: false,
+  };
+}
+
+function applyHomeAiMode(status) {
+  const mode = describeHomeAiMode(status);
+  if (!mode) return;
+  if (autoScenarioOption) autoScenarioOption.textContent = mode.option;
+  if (aiModeNote) {
+    aiModeNote.textContent = mode.note;
+    aiModeNote.dataset.aiState = mode.state;
+    aiModeNote.classList.toggle("demo-warning", mode.warning);
+    aiModeNote.title = mode.note;
+  }
+}
+
+async function loadHomeAiMode() {
+  try {
+    const response = await fetch("/api/ai/status", { cache: "no-store" });
+    if (!response.ok) return;
+    applyHomeAiMode(await response.json());
+  } catch {
+    // Keep the default Mock labels when the AI status endpoint is unavailable.
+  }
+}
 
 function drawGridHistory(grid, faultTime) {
   const { context: ctx, width, height } = canvasFrame(canvas);
@@ -151,6 +211,7 @@ function render(snapshot, pending) {
 }
 
 demandMode.addEventListener("change", () => renderDemandSettings(state, false));
+loadHomeAiMode();
 connectDemo({
   controls, render, status: element("demo-error"),
   commandBody(action) {

@@ -66,11 +66,21 @@ class DemoRun:
     tearing_mode: TearingModeEvent | None = None
     mock_signal: float = 0.0
     mock_threshold_since: float | None = None
+    # Real-Agent orchestration state.  ``ai_auto_defer`` is only enabled by
+    # the live supervisor while it is actively managing an automatic run; a
+    # deadline lets deterministic Mock detection recover if the worker stops.
+    ai_takeover: bool = False
+    ai_auto_defer: bool = False
+    ai_auto_deadline: float = 0.0
+    ai_auto_disabled: bool = False
     events: list[dict] = field(default_factory=list)
     history: deque[tuple[float, float, float]] = field(default_factory=lambda: deque(maxlen=200))
     latest: dict = field(default_factory=dict)
 
-    def log(self, now: float, actor: str, event: str, frame: dict | None = None, incident: TearingModeEvent | None = None):
+    def log(
+        self, now: float, actor: str, event: str, frame: dict | None = None,
+        incident: TearingModeEvent | None = None, ai: dict | None = None,
+    ):
         self.events.append({
             "time_seconds": now - self.started, "actor": actor, "event": event,
             "device_id": frame["device"]["id"] if frame else None,
@@ -84,6 +94,7 @@ class DemoRun:
                 "net_electric_mwe": frame["outputs"]["net_electric_mwe"],
                 "restart_locked": frame.get("demo", {}).get("fault", False),
             } if frame else None,
+            **({"ai": ai} if ai else {}),
         })
 
 
@@ -144,32 +155,39 @@ def connect_device(session: DemoRun, device, state: DeviceState, now: float):
         state.record_change()
 
 
-def start_tearing_warning(session: DemoRun, frame, now: float, source: Literal["operator", "agent"]):
+def start_tearing_warning(
+    session: DemoRun, frame, now: float, source: Literal["operator", "agent"],
+    *, event_id: str | None = None, message: str | None = None, ai: dict | None = None,
+):
     incident = TearingModeEvent(
         frame["device"]["id"], source,
+        **({"id": event_id} if event_id else {}),
         warning_until=now + WARNING_SECONDS if source == "operator" else None,
     )
     session.tearing_mode = incident
-    message = ("操作员注入轻度撕裂模信号。" if source == "operator"
-               else "检测到 Mock 撕裂模信号超过预警阈值。")
-    session.log(now, "磁体子 Agent", message, frame, incident)
-    session.log(now, "等离子体 Agent", "已上报预警，保持当前工况并持续观察。", frame, incident)
+    default_message = ("操作员注入轻度撕裂模信号。" if source == "operator"
+                       else "检测到 Mock 撕裂模信号超过预警阈值。")
+    session.log(now, "磁体子 Agent", message or default_message, frame, incident, ai=ai)
+    session.log(now, "等离子体 Agent", "已上报预警，保持当前工况并持续观察。", frame, incident, ai=ai)
 
 
-def protect_from_tearing_mode(session: DemoRun, device, state: DeviceState, now: float, frame, incident: TearingModeEvent):
+def protect_from_tearing_mode(
+    session: DemoRun, device, state: DeviceState, now: float, frame, incident: TearingModeEvent,
+    *, message: str | None = None, ai: dict | None = None,
+):
     incident.severity = "protection"
     session.tearing_mode = incident
-    message = ("发现撕裂模异常信号（操作员注入）。" if incident.source == "operator"
-               else "Mock 撕裂模信号持续超过保护阈值。")
-    session.log(now, "磁体子 Agent", message, frame, incident)
+    default_message = ("发现撕裂模异常信号（操作员注入）。" if incident.source == "operator"
+                       else "Mock 撕裂模信号持续超过保护阈值。")
+    session.log(now, "磁体子 Agent", message or default_message, frame, incident, ai=ai)
     state.pulse.shutdown_at = state.pulse.elapsed(now)
     state.pulse.ramp_down_seconds = PROTECTIVE_RAMP_SECONDS
     state.demo_fault = True
     state.record_change()
     session.fault_at = now
     protected = telemetry_device(device, state, now, frame["sampled_at"])
-    session.log(now, "安全子 Agent", "触发模拟保护降功率，锁定后续脉冲。", protected, incident)
-    session.log(now, "等离子体 Agent", "已进入保护降功率，持续跟踪温度、热储能与电功率。", protected, incident)
+    session.log(now, "安全子 Agent", "触发模拟保护降功率，锁定后续脉冲。", protected, incident, ai=ai)
+    session.log(now, "等离子体 Agent", "已进入保护降功率，持续跟踪温度、热储能与电功率。", protected, incident, ai=ai)
     return protected
 
 
@@ -180,18 +198,29 @@ def observe_mock_signal(session: DemoRun, device, state: DeviceState, now: float
         return frame
     flat_top_seconds = frame["pulse"]["elapsed_seconds"] - RAMP_UP_SECONDS
     session.mock_signal = min(1.0, flat_top_seconds / MOCK_SIGNAL_RISE_SECONDS)
-    if session.mock_signal >= MOCK_WARNING_THRESHOLD and session.tearing_mode is None:
+    deferred = session.ai_auto_defer and now < session.ai_auto_deadline
+    if session.ai_auto_defer and not deferred:
+        # The live worker did not refresh its lease in time; let the
+        # deterministic Mock thresholds take over again.
+        session.ai_auto_defer = False
+    if session.mock_signal >= MOCK_WARNING_THRESHOLD and session.tearing_mode is None and not deferred:
         start_tearing_warning(session, frame, now, "agent")
     if session.mock_signal < MOCK_PROTECTION_THRESHOLD:
         session.mock_threshold_since = None
     elif session.mock_threshold_since is None:
         session.mock_threshold_since = now
-    elif now - session.mock_threshold_since >= MOCK_PROTECTION_DWELL_SECONDS:
+    if deferred:
+        return frame
+    if (
+        session.mock_signal >= MOCK_PROTECTION_THRESHOLD
+        and session.mock_threshold_since is not None
+        and now - session.mock_threshold_since >= MOCK_PROTECTION_DWELL_SECONDS
+    ):
         return protect_from_tearing_mode(session, device, state, now, frame, session.tearing_mode)
     return frame
 
 
-def collect(session: DemoRun, now: float):
+def collect(session: DemoRun, now: float, observe_mock: bool = True):
     readings = []
     sampled_at = utc_timestamp()
     for device, state in attached_devices():
@@ -207,7 +236,12 @@ def collect(session: DemoRun, now: float):
         frame = telemetry_device(device, state, now, sampled_at)
         if joined:
             session.log(now, "系统", f"{device['name']} 已加入演示，开始采集装置工况。", frame)
-        if session.scenario == "auto_tearing_mode" and device["id"] == FAULT_DEVICE and session.fault_at is None:
+        if (
+            observe_mock
+            and session.scenario == "auto_tearing_mode"
+            and device["id"] == FAULT_DEVICE
+            and session.fault_at is None
+        ):
             frame = observe_mock_signal(session, device, state, now, frame)
         incident = session.tearing_mode
         if incident and incident.device_id == device["id"] and incident.severity == "warning":
@@ -230,9 +264,9 @@ def collect(session: DemoRun, now: float):
     return readings
 
 
-def frame_at(session: DemoRun, now: float, readings=None):
+def frame_at(session: DemoRun, now: float, readings=None, observe_mock: bool = True):
     if readings is None:
-        readings = collect(session, now) if session.active else []
+        readings = collect(session, now, observe_mock=observe_mock) if session.active else []
     if session.active:
         session.sampled_at = now
 

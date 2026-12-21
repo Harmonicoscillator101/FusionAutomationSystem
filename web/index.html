@@ -6,6 +6,7 @@
   <title>Fusion Automation System</title>
   <link rel="stylesheet" href="/static/tech.css">
   <link rel="stylesheet" href="/static/home.css">
+  <link rel="stylesheet" href="/static/module-nav.css">
   <script type="module" src="/static/demo.js"></script>
 </head>
 <body>
@@ -24,6 +25,15 @@
   <main class="home-shell">
     <h1>Fusion Automation System</h1>
     <p class="home-lead">多台聚变数字孪生经一个虚拟并网点为示范城市供电。</p>
+    <nav class="module-nav" aria-label="模块导航">
+      <span class="module-nav-label">模块导航</span>
+      <div class="module-nav-links">
+        <a href="/" data-index="01" aria-current="page">总览</a>
+        <a href="/digital-twin" data-index="02">数字孪生</a>
+        <a href="/mission" data-index="03">AI Mission</a>
+        <a href="/network" data-index="04">能源网络</a>
+      </div>
+    </nav>
     <section class="demo" id="system-demo" aria-labelledby="demo-title">
       <div class="demo-heading">
         <div>
@@ -50,6 +60,7 @@
         </label>
         <button id="demo-apply-demand" type="button" hidden disabled>更新需求</button>
         <p id="demand-hint" class="demo-note">预设取演示启动时预计总净出力的 95%。</p>
+        <p id="home-ai-mode" class="demo-note" role="status" data-ai-state="default">Mock 模式：未配置真实模型</p>
       </div>
       <dl class="demo-metrics">
         <div><dt>总净出力</dt><dd id="demo-generation">—</dd></div>

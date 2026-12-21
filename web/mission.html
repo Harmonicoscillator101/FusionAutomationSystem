@@ -6,6 +6,7 @@
   <meta name="description" content="由数字孪生实时数据驱动的装置 Agent 监控。">
   <title>AI Mission · FAS</title>
   <link rel="stylesheet" href="/static/mission/styles.css">
+  <link rel="stylesheet" href="/static/module-nav.css">
   <script type="module" src="/static/mission/device-agents.js"></script>
 </head>
 <body>
@@ -26,10 +27,19 @@
   <div class="workspace">
     <header class="topbar">
       <nav aria-label="当前位置"><a href="/">FAS 首页</a><span aria-hidden="true">/</span><a href="/mission">AI Mission</a><span aria-hidden="true">/</span><strong id="mission-breadcrumb">实时协作</strong></nav>
-      <span class="mode-label">本地演示</span>
+      <span class="mode-label" id="ai-mode-label" data-state="loading" title="正在读取 AI 模式">正在读取 AI 模式…</span>
     </header>
     <main id="main" tabindex="-1">
       <p id="live-error" class="warning" role="status" hidden></p>
+      <nav class="module-nav" aria-label="模块导航">
+        <span class="module-nav-label">模块导航</span>
+        <div class="module-nav-links">
+          <a href="/" data-index="01">总览</a>
+          <a href="/digital-twin" data-index="02">数字孪生</a>
+          <a href="/mission" data-index="03" aria-current="page">AI Mission</a>
+          <a href="/network" data-index="04">能源网络</a>
+        </div>
+      </nav>
       <section id="view-live" aria-labelledby="mission-title">
         <div class="page-heading">
           <div><h1 id="mission-title">AI Mission <span>实时协作</span></h1><p>查看装置工况、Agent 分工和保护响应。</p></div>
@@ -40,6 +50,59 @@
           <p id="live-status">正在读取装置数据</p>
           <a id="live-twin" class="button" hidden>查看数字孪生</a>
         </div>
+        <section id="ai-console" class="panel ai-console" aria-labelledby="ai-console-title" data-mode="loading">
+          <div class="ai-console-heading">
+            <div>
+              <h2 id="ai-console-title">系统管理 Agent</h2>
+              <p id="ai-console-subtitle">DeepSeek 观察遥测、解释风险并提出建议；所有处置动作都经过确定性策略层校验，模型不能直接修改装置状态。</p>
+            </div>
+            <div class="ai-console-actions" role="group" aria-label="系统管理 Agent 操作">
+              <button id="ai-mode-toggle" class="button" type="button" disabled title="运行时切换 Mock 与真实 DeepSeek 模式；重启服务后以 .env 为准">读取模式中…</button>
+              <button id="run-ai-analysis" class="button button-accent" type="button" aria-describedby="ai-readonly-hint">运行 Agent 分析</button>
+              <button id="toggle-takeover" class="button" type="button" aria-describedby="ai-takeover-hint ai-readonly-hint" disabled>人工接管</button>
+            </div>
+          </div>
+          <p id="ai-status-note" class="ai-note warning" role="status" hidden></p>
+          <p id="ai-console-error" class="ai-error" role="alert" hidden></p>
+          <dl class="ai-status" id="ai-status">
+            <div><dt>当前模式</dt><dd id="ai-mode-value">读取中…</dd></div>
+            <div><dt>模型</dt><dd id="ai-model-value">—</dd></div>
+            <div><dt>真实模型</dt><dd id="ai-availability-value">—</dd></div>
+            <div><dt>自动分析</dt><dd id="ai-auto-value">—</dd></div>
+            <div><dt>策略层保护</dt><dd id="ai-policy-value">—</dd></div>
+            <div id="ai-fallback-row" hidden><dt>回退原因</dt><dd id="ai-fallback-reason" class="warning">—</dd></div>
+          </dl>
+          <p id="ai-takeover-hint" class="ai-note" hidden>人工接管中：Agent 仅分析建议，不执行处置。恢复 Agent 管理后可继续由 Agent 执行策略允许的处置。</p>
+          <p id="ai-readonly-hint" class="ai-note" hidden>未启动演示时只读分析：Agent 只给出建议，不执行处置。</p>
+          <p id="ai-live-region" class="sr-only" role="status" aria-live="polite"></p>
+          <div id="ai-result" class="ai-result" role="region" aria-labelledby="ai-result-title" aria-busy="false" hidden>
+            <div class="ai-result-heading">
+              <h3 id="ai-result-title">最近一次分析结果</h3>
+              <p id="ai-result-meta" class="ai-result-meta"></p>
+            </div>
+            <div id="ai-result-badges" class="ai-result-badges"></div>
+            <p id="ai-result-reason" class="ai-reason"></p>
+            <p id="ai-result-fallback" class="ai-fallback-note" hidden></p>
+            <dl id="ai-result-details" class="ai-details"></dl>
+            <section class="ai-section" aria-labelledby="ai-findings-title">
+              <h4 id="ai-findings-title">子 Agent 分析</h4>
+              <div id="ai-findings" class="ai-findings"></div>
+            </section>
+            <section class="ai-section" aria-labelledby="ai-tools-title">
+              <h4 id="ai-tools-title">工具调用</h4>
+              <div id="ai-tools" class="ai-tools"></div>
+            </section>
+            <section class="ai-section" aria-labelledby="ai-policy-title">
+              <h4 id="ai-policy-title">策略层结果</h4>
+              <div id="ai-policy" class="ai-policy"></div>
+            </section>
+          </div>
+          <p id="ai-result-empty" class="ai-note">尚未运行 Agent 分析。点击“运行 Agent 分析”，由系统管理 Agent 读取当前装置遥测并给出观察、预警或保护建议。</p>
+          <details id="ai-history" class="ai-history">
+            <summary>最近 5 条分析审计记录 <span id="ai-history-count" class="event-count"></span></summary>
+            <div id="ai-history-body"><p class="ai-note">正在读取审计记录…</p></div>
+          </details>
+        </section>
         <div id="live-run" class="activity-layout" hidden>
           <div class="activity-main">
             <section class="panel plasma" aria-labelledby="plasma-title">
@@ -106,12 +169,14 @@
             <ol>
               <li>在<a href="/#system-demo">首页</a>选择预设或手动用电需求，并启动演示。</li>
               <li>在实时协作中选择一台托卡马克，查看等离子体和四个子 Agent 的参数。</li>
-              <li>手动场景在平顶期可触发轻度或严重事件。自动场景由 Agent 检测托卡马克 01 的 Mock 信号。打开决策回放查看事件来源和处置。</li>
+              <li>在“系统管理 Agent”控制台运行分析，查看决策、置信度、子 Agent 证据、工具调用和策略层结果；活动演示中可人工接管，接管后 Agent 仅分析建议，不执行处置。</li>
+              <li>手动场景在平顶期可触发轻度或严重事件。自动场景由 Agent 检测托卡马克 01 的 Mock 信号；真实模型不可用时自动回退到确定性 Mock，并在模式下和事件中标注回退原因。打开决策回放查看事件来源和处置。</li>
             </ol>
           </section>
           <section class="panel">
-            <h2>数据与时钟</h2>
+            <h2>数据、时钟与安全边界</h2>
             <p>Agent 读取当前数字孪生的数据。撕裂模和保护时序属于演示设定，回放展示事件发生时记录的装置快照。</p>
+            <p>系统管理 Agent 只负责观察、判断和建议；策略层根据演示状态与安全阈值决定是否执行处置，模型不能直接修改温度、密度、脉冲或保护锁。真实模型不可用时自动回退到确定性 Mock，演示仍可完成。</p>
           </section>
         </div>
       </section>

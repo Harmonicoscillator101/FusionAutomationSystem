@@ -99,6 +99,7 @@ def list_device_agents():
             "run_id": session.id if session else None,
             "active": bool(session and session.active),
             "scenario": session.scenario if session and session.active else None,
+            "ai_takeover": bool(session and session.active and session.ai_takeover),
             "protection_used": bool(session and session.active and session.fault_at is not None),
             "devices": [monitor_device(frame, session) for frame in telemetry_frames(now, sampled_at)],
             "events": session.events.copy() if session else [],

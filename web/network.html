@@ -7,6 +7,7 @@
   <title>能源网络 · FAS</title>
   <link rel="stylesheet" href="/static/tech.css">
   <link rel="stylesheet" href="/static/supply/page.css">
+  <link rel="stylesheet" href="/static/module-nav.css">
   <script type="module" src="/static/supply/page.js"></script>
 </head>
 <body data-fx="on">
@@ -15,12 +16,22 @@
     <a class="brand" href="/">FAS<span>.</span></a>
     <nav aria-label="页面导航">
       <a href="/">首页</a>
-      <a href="/mission">AI Mission</a>
       <a href="/digital-twin">数字孪生</a>
+      <a href="/mission">AI Mission</a>
+      <a href="/network" aria-current="page">能源网络</a>
     </nav>
     <span id="supply-state">正在连接演示服务</span>
   </header>
   <main class="supply-shell">
+    <nav class="module-nav" aria-label="模块导航">
+      <span class="module-nav-label">模块导航</span>
+      <div class="module-nav-links">
+        <a href="/" data-index="01">总览</a>
+        <a href="/digital-twin" data-index="02">数字孪生</a>
+        <a href="/mission" data-index="03">AI Mission</a>
+        <a href="/network" data-index="04" aria-current="page">能源网络</a>
+      </div>
+    </nav>
     <div class="supply-heading">
       <p class="eyebrow">ENERGY NETWORK</p>
       <h1>能源网络</h1>
