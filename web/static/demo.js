@@ -113,7 +113,7 @@ function drawGridHistory(grid, faultTime) {
   ctx.stroke();
   ctx.setLineDash([]);
   ctx.lineWidth = 2;
-  ctx.strokeStyle = colors.getPropertyValue("--cyan").trim();
+  ctx.strokeStyle = colors.getPropertyValue("--accent").trim();
   path(ctx, grid.history.map(project), false);
   ctx.stroke();
   if (faultTime !== null && faultTime >= from) {

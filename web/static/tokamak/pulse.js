@@ -28,9 +28,10 @@ function drawPowerHistory(canvas, pulse) {
   ];
 
   ctx.font = "12px system-ui";
-  ctx.fillStyle = "#adbecc";
+  const colors = getComputedStyle(canvas);
+  ctx.fillStyle = colors.getPropertyValue("--muted").trim();
   ctx.lineWidth = 1;
-  ctx.strokeStyle = "#344758";
+  ctx.strokeStyle = colors.getPropertyValue("--line").trim();
   ctx.textAlign = "right";
   for (let i = 0; i <= 4; i++) {
     const value = limit * i / 4;
@@ -56,12 +57,12 @@ function drawPowerHistory(canvas, pulse) {
   if (pulse.power_history.length) {
     const points = pulse.power_history.map(project);
     path(ctx, points, false);
-    ctx.strokeStyle = "#7ef4e0";
+    ctx.strokeStyle = colors.getPropertyValue("--accent").trim();
     ctx.lineWidth = 2;
     ctx.stroke();
     ctx.beginPath();
     ctx.arc(...points.at(-1), 3.5, 0, 2 * Math.PI);
-    ctx.fillStyle = "#7ef4e0";
+    ctx.fillStyle = colors.getPropertyValue("--accent").trim();
     ctx.fill();
   }
 }

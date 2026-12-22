@@ -5,37 +5,28 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="单城市、单虚拟并网点、多台聚变数字孪生装置的供电关系图。">
   <title>能源网络 · FAS</title>
-  <link rel="stylesheet" href="/static/tech.css">
-  <link rel="stylesheet" href="/static/supply/page.css">
   <link rel="stylesheet" href="/static/module-nav.css">
+  <link rel="stylesheet" href="/static/supply/page.css">
   <script type="module" src="/static/supply/page.js"></script>
 </head>
-<body data-fx="on">
-  <div class="fx-layer" aria-hidden="true"><div class="fx-grid"></div><div class="fx-glow"></div></div>
-  <header class="supply-topbar">
-    <a class="brand" href="/">FAS<span>.</span></a>
-    <nav aria-label="页面导航">
-      <a href="/">首页</a>
-      <a href="/digital-twin">数字孪生</a>
-      <a href="/mission">AI Mission</a>
-      <a href="/network" aria-current="page">能源网络</a>
-    </nav>
-    <span id="supply-state">正在连接演示服务</span>
+<body>
+  <header class="site-header">
+    <div class="site-shell site-header-inner">
+      <a class="site-brand" href="/" aria-label="FAS 首页">FAS</a>
+      <nav class="module-nav" aria-label="模块导航">
+        <span class="module-nav-label">模块导航</span>
+        <div class="module-nav-links">
+          <a href="/">总览</a>
+          <a href="/digital-twin">数字孪生</a>
+          <a href="/mission">AI Mission</a>
+          <a href="/network" aria-current="page">能源网络</a>
+        </div>
+      </nav>
+    </div>
   </header>
   <main class="supply-shell">
-    <nav class="module-nav" aria-label="模块导航">
-      <span class="module-nav-label">模块导航</span>
-      <div class="module-nav-links">
-        <a href="/" data-index="01">总览</a>
-        <a href="/digital-twin" data-index="02">数字孪生</a>
-        <a href="/mission" data-index="03">AI Mission</a>
-        <a href="/network" data-index="04" aria-current="page">能源网络</a>
-      </div>
-    </nav>
-    <div class="supply-heading">
-      <p class="eyebrow">ENERGY NETWORK</p>
-      <h1>能源网络</h1>
-      <p class="lead">一个城市、一个虚拟并网点、多台聚变数字孪生装置。电网层直接汇总装置实时净出力，形成城市可用供电功率。</p>
+    <div class="module-title">
+      <div><h1>能源网络</h1><p id="supply-state">正在连接演示服务</p></div>
     </div>
     <section class="supply-metrics" aria-label="供电概览">
       <div><span>虚拟并网点可用供电</span><strong id="supply-total">—</strong></div>
@@ -55,7 +46,6 @@
         <div class="flow-link" aria-hidden="true"><span>实时净出力汇总</span><i></i></div>
         <div class="diagram-column node-column">
           <article class="grid-node vpp">
-            <small>虚拟并网点</small>
             <h3 id="vpp-name">虚拟并网点</h3>
             <strong id="vpp-supply">—</strong>
             <span id="vpp-detail">等待装置采样</span>
@@ -72,7 +62,6 @@
         </div>
       </div>
     </section>
-    <p class="scope-note">当前演示范围：单城市、单虚拟并网点、多台装置。多站拓扑、潮流与频率求解、储能切档、能源统筹 Agent 和多方案调参审批留待后续扩展。</p>
     <p id="supply-error" class="supply-error" role="status" hidden></p>
   </main>
 </body>

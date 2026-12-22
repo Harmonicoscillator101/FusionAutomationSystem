@@ -22,7 +22,7 @@ class NetworkPageTest(unittest.TestCase):
 
     def test_network_html_references_assets(self) -> None:
         content = (ROOT / "web" / "network.html").read_text(encoding="utf-8")
-        for asset in ("/static/tech.css", "/static/supply/page.css", "/static/supply/page.js"):
+        for asset in ("/static/module-nav.css", "/static/supply/page.css", "/static/supply/page.js"):
             self.assertIn(asset, content)
 
     def test_network_html_has_required_ids(self) -> None:
@@ -33,9 +33,9 @@ class NetworkPageTest(unittest.TestCase):
         ):
             self.assertIn(f'id="{element_id}"', content)
 
-    def test_network_html_uses_shared_dark_theme(self) -> None:
+    def test_network_html_uses_shared_title_layout(self) -> None:
         content = (ROOT / "web" / "network.html").read_text(encoding="utf-8")
-        self.assertIn("/static/tech.css", content)
+        self.assertIn('class="module-title"', content)
 
     def test_network_page_fetches_supply_data(self) -> None:
         script = (ROOT / "web" / "static" / "supply" / "page.js").read_text(encoding="utf-8")

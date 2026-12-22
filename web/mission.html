@@ -5,14 +5,28 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="由数字孪生实时数据驱动的装置 Agent 监控。">
   <title>AI Mission · FAS</title>
-  <link rel="stylesheet" href="/static/mission/styles.css">
   <link rel="stylesheet" href="/static/module-nav.css">
+  <link rel="stylesheet" href="/static/mission/styles.css">
   <script type="module" src="/static/mission/device-agents.js"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳至主要内容</a>
+  <header class="site-header">
+    <div class="site-shell site-header-inner">
+      <a class="site-brand" href="/" aria-label="FAS 首页">FAS</a>
+      <nav class="module-nav" aria-label="模块导航">
+        <span class="module-nav-label">模块导航</span>
+        <div class="module-nav-links">
+          <a href="/">总览</a>
+          <a href="/digital-twin">数字孪生</a>
+          <a href="/mission" aria-current="page">AI Mission</a>
+          <a href="/network">能源网络</a>
+        </div>
+      </nav>
+    </div>
+  </header>
+  <div class="mission-layout">
   <aside class="sidebar">
-    <a class="brand" href="/" aria-label="FAS 首页"><span class="brand-mark" aria-hidden="true">✳</span><strong>FAS<span>.</span><small>FUSION AUTOMATION</small></strong></a>
     <nav aria-label="AI Mission 导航">
       <button class="nav-item" type="button" data-view="live" aria-current="page">实时协作</button>
       <button class="nav-item" type="button" data-view="replay">决策回放</button>
@@ -26,23 +40,14 @@
   </aside>
   <div class="workspace">
     <header class="topbar">
-      <nav aria-label="当前位置"><a href="/">FAS 首页</a><span aria-hidden="true">/</span><a href="/mission">AI Mission</a><span aria-hidden="true">/</span><strong id="mission-breadcrumb">实时协作</strong></nav>
+      <strong id="mission-breadcrumb">实时协作</strong>
       <span class="mode-label" id="ai-mode-label" data-state="loading" title="正在读取 AI 模式">正在读取 AI 模式…</span>
     </header>
     <main id="main" tabindex="-1">
       <p id="live-error" class="warning" role="status" hidden></p>
-      <nav class="module-nav" aria-label="模块导航">
-        <span class="module-nav-label">模块导航</span>
-        <div class="module-nav-links">
-          <a href="/" data-index="01">总览</a>
-          <a href="/digital-twin" data-index="02">数字孪生</a>
-          <a href="/mission" data-index="03" aria-current="page">AI Mission</a>
-          <a href="/network" data-index="04">能源网络</a>
-        </div>
-      </nav>
       <section id="view-live" aria-labelledby="mission-title">
-        <div class="page-heading">
-          <div><h1 id="mission-title">AI Mission <span>实时协作</span></h1><p>查看装置工况、Agent 分工和保护响应。</p></div>
+        <div class="page-heading module-title">
+          <div><h1 id="mission-title">AI Mission</h1></div>
           <button id="export-events" class="button" type="button" disabled>导出事件记录</button>
         </div>
         <div class="panel mission-toolbar">
@@ -181,6 +186,7 @@
         </div>
       </section>
     </main>
+  </div>
   </div>
 </body>
 </html>

@@ -84,11 +84,12 @@ class ModuleNavigationTest(unittest.TestCase):
         network = (ROOT / "web" / "network.html").read_bytes()
         self.assertEqual(energy, network)
 
-    def test_home_header_and_module_nav_agree(self) -> None:
-        content = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-        header = content.split("<header", 1)[1].split("</header>", 1)[0]
-        for href in MODULE_LINKS:
-            self.assertIn(f'href="{href}"', header)
+    def test_module_nav_is_in_site_header(self) -> None:
+        for relative, _ in PAGES:
+            with self.subTest(page=relative):
+                content = (ROOT / relative).read_text(encoding="utf-8")
+                header = content.split('<header class="site-header">', 1)[1].split("</header>", 1)[0]
+                self.assertIn('<nav class="module-nav"', header)
 
 
 if __name__ == "__main__":

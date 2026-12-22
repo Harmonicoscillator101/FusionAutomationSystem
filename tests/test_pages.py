@@ -26,7 +26,7 @@ class EnergyPageTest(unittest.TestCase):
 
     def test_energy_html_references_assets(self) -> None:
         content = (ROOT / "web" / "energy.html").read_text(encoding="utf-8")
-        for asset in ("/static/tech.css", "/static/supply/page.css", "/static/supply/page.js"):
+        for asset in ("/static/module-nav.css", "/static/supply/page.css", "/static/supply/page.js"):
             self.assertIn(asset, content)
 
     def test_energy_html_has_required_ids(self) -> None:
@@ -37,10 +37,9 @@ class EnergyPageTest(unittest.TestCase):
         ):
             self.assertIn(f'id="{element_id}"', content)
 
-    def test_energy_html_uses_shared_dark_theme(self) -> None:
+    def test_energy_html_uses_shared_title_layout(self) -> None:
         content = (ROOT / "web" / "energy.html").read_text(encoding="utf-8")
-        self.assertIn("/static/tech.css", content)
-        self.assertIn('data-fx="on"', content)
+        self.assertIn('class="module-title"', content)
         self.assertIn("虚拟并网点", content)
         self.assertIn("城市负荷", content)
 

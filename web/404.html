@@ -4,16 +4,28 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>404 · Fusion Automation System</title>
-  <link rel="stylesheet" href="/static/base.css">
+  <link rel="stylesheet" href="/static/module-nav.css">
 </head>
 <body>
-  <header>
-    <div class="container"><a class="brand" href="/">FAS</a></div>
+  <header class="site-header">
+    <div class="site-shell site-header-inner">
+      <a class="site-brand" href="/" aria-label="FAS 首页">FAS</a>
+      <nav class="module-nav" aria-label="模块导航">
+        <span class="module-nav-label">模块导航</span>
+        <div class="module-nav-links">
+          <a href="/">总览</a>
+          <a href="/digital-twin">数字孪生</a>
+          <a href="/mission">AI Mission</a>
+          <a href="/network">能源网络</a>
+        </div>
+      </nav>
+    </div>
   </header>
-  <main class="container">
-    <h1>404 页面未找到</h1>
-    <p>功能模块将在后续版本开放。</p>
-    <p><a href="/">返回首页</a></p>
+  <main class="site-shell error-shell">
+    <div class="module-title">
+      <div><h1>页面未找到</h1><p>HTTP 404</p></div>
+    </div>
+    <a class="site-action" href="/">返回首页</a>
   </main>
 </body>
 </html>

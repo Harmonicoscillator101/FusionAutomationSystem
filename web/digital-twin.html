@@ -4,25 +4,27 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>聚变装置数字孪生 · FAS</title>
-  <link rel="stylesheet" href="/static/tokamak/view.css">
   <link rel="stylesheet" href="/static/module-nav.css">
+  <link rel="stylesheet" href="/static/tokamak/view.css">
   <script type="module" src="/static/tokamak/devices.js"></script>
 </head>
 <body>
-  <header class="topbar">
-    <nav class="shell" aria-label="站点导航"><a href="/">FAS 首页</a><a href="/digital-twin" aria-current="page">数字孪生</a><a href="/mission">AI Mission</a><a href="/network">能源网络</a></nav>
+  <header class="site-header">
+    <div class="site-shell site-header-inner">
+      <a class="site-brand" href="/" aria-label="FAS 首页">FAS</a>
+      <nav class="module-nav" aria-label="模块导航">
+        <span class="module-nav-label">模块导航</span>
+        <div class="module-nav-links">
+          <a href="/">总览</a>
+          <a href="/digital-twin" aria-current="page">数字孪生</a>
+          <a href="/mission">AI Mission</a>
+          <a href="/network">能源网络</a>
+        </div>
+      </nav>
+    </div>
   </header>
   <main class="shell">
-    <h1 id="page-title">聚变装置数字孪生</h1>
-    <nav class="module-nav" aria-label="模块导航">
-      <span class="module-nav-label">模块导航</span>
-      <div class="module-nav-links">
-        <a href="/" data-index="01">总览</a>
-        <a href="/digital-twin" data-index="02" aria-current="page">数字孪生</a>
-        <a href="/mission" data-index="03">AI Mission</a>
-        <a href="/network" data-index="04">能源网络</a>
-      </div>
-    </nav>
+    <div class="module-title"><h1 id="page-title">聚变装置数字孪生</h1></div>
     <div class="intro" id="device-intro" hidden>
       <span id="device-description"></span>
       <a id="current-fuel" href="#parameters-title" hidden></a>
