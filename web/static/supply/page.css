@@ -35,7 +35,7 @@
   background: var(--panel-2);
 }
 .device-card.fault { border-left-color: var(--red); background: var(--accent-soft); }
-.device-card h3 { grid-area: title; margin: 0; font-size: .88rem; font-weight: 600; color: var(--text); }
+.device-card h3 { grid-area: title; margin: 0; font-size: .88rem; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
 .device-card h3 a { color: inherit; text-decoration: none; }
 .device-card h3 a:hover { color: var(--accent); }
 .device-card .device-net {
@@ -82,3 +82,30 @@
   .flow-link i { width: 2px; height: 34px; background: var(--accent); }
   .flow-link i::after { right: auto; left: 50%; top: auto; bottom: -1px; transform: translateX(-50%) rotate(135deg); }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .device-card {
+    animation: fas-enter var(--motion-enter) var(--motion-ease) backwards;
+    transition: background-color var(--motion-quick) ease;
+  }
+  .supply-metrics strong, .grid-node strong { transition: color var(--motion-quick) ease; }
+  [data-flowing] .flow-link i::before {
+    content: ""; position: absolute; inset: 0;
+    background: linear-gradient(90deg, transparent 42%, var(--cream) 50%, transparent 58%) no-repeat;
+    background-size: 220% 100%;
+    animation: supply-flow 1.25s linear infinite;
+  }
+  [data-flowing] .flow-link.to-city i::before { animation-delay: -.55s; }
+}
+
+@keyframes supply-flow { from { background-position: 100% 0; } to { background-position: 0 0; } }
+
+@media (max-width: 980px) and (prefers-reduced-motion: no-preference) {
+  [data-flowing] .flow-link i::before {
+    background-image: linear-gradient(180deg, transparent 42%, var(--cream) 50%, transparent 58%);
+    background-size: 100% 220%;
+    animation-name: supply-flow-vertical;
+  }
+}
+
+@keyframes supply-flow-vertical { from { background-position: 0 100%; } to { background-position: 0 0; } }

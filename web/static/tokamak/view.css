@@ -105,3 +105,14 @@ canvas { width: 100%; height: clamp(310px, 40vw, 480px); display: block; backgro
   .data-table th, .data-table td { padding-inline: 0.4rem; }
   .pulse-metrics dd:first-of-type { font-size: 1rem; }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .device-link {
+    transition: background-color var(--motion-quick) ease, border-color var(--motion-quick) ease,
+      translate var(--motion-quick) var(--motion-ease);
+  }
+  .device-link:hover, .device-link:focus-visible { translate: 0 -2px; }
+  #create-device[open] > form, #geometry-views {
+    animation: fas-enter var(--motion-enter) var(--motion-ease) both;
+  }
+}

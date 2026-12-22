@@ -3,10 +3,13 @@ import { phases } from "../device-phases.js";
 const element = id => document.getElementById(id);
 const power = value => value === null || value === undefined ? "—" : `${Number(value).toFixed(3)} MW`;
 const modeLabel = mode => ({ preset: "预设需求", manual: "手动需求" })[mode] ?? "";
+const cards = new Map();
+const deviceList = element("supply-devices");
+const diagram = element("supply-diagram");
 
 function deviceCard(device) {
   const card = document.createElement("article");
-  card.className = `device-card${device.fault ? " fault" : ""}`;
+  card.className = "device-card";
   const title = document.createElement("h3");
   const link = document.createElement("a");
   link.href = `/digital-twin/${encodeURIComponent(device.id)}`;
@@ -14,21 +17,40 @@ function deviceCard(device) {
   title.append(link);
   const meta = document.createElement("p");
   meta.className = "device-meta";
-  meta.textContent = `${device.type_label} · ${phases[device.phase] ?? device.phase}`;
-  if (device.fault) {
-    const fault = document.createElement("em");
-    fault.textContent = " · 撕裂模保护";
-    meta.append(fault);
-  }
+  const phase = document.createElement("span");
+  const fault = document.createElement("em");
+  fault.textContent = " · 撕裂模保护";
+  meta.append(phase, fault);
   const net = document.createElement("div");
   net.className = "device-net";
   const value = document.createElement("span");
-  value.textContent = power(device.net_mwe);
   const label = document.createElement("small");
   label.textContent = "实时净出力";
   net.append(value, label);
   card.append(title, meta, net);
-  return card;
+  return { card, link, phase, fault, value };
+}
+
+function renderDevices(devices) {
+  const present = new Set(devices.map(device => device.id));
+  for (const [id, { card }] of cards) {
+    if (present.has(id)) continue;
+    card.remove();
+    cards.delete(id);
+  }
+
+  let nextCard = deviceList.firstElementChild;
+  for (const device of devices) {
+    if (!cards.has(device.id)) cards.set(device.id, deviceCard(device));
+    const { card, link, phase, fault, value } = cards.get(device.id);
+    card.classList.toggle("fault", Boolean(device.fault));
+    fault.hidden = !device.fault;
+    if (link.textContent !== device.name) link.textContent = device.name;
+    phase.textContent = `${device.type_label} · ${phases[device.phase] ?? device.phase}`;
+    value.textContent = power(device.net_mwe);
+    if (card !== nextCard) deviceList.insertBefore(card, nextCard);
+    nextCard = card.nextElementSibling;
+  }
 }
 
 function render(data) {
@@ -38,6 +60,7 @@ function render(data) {
     : "待启动 · 显示数字孪生当前净出力";
   const point = data.virtual_grid_point;
   const city = data.city;
+  diagram.toggleAttribute("data-flowing", active && point.supply_mw > 0);
   element("supply-total").textContent = active ? power(point.supply_mw) : "—";
   element("city-demand-metric").textContent = active ? power(city.demand_mw) : "—";
   element("supply-gap").textContent = active ? power(city.shortfall_mw) : "—";
@@ -49,7 +72,7 @@ function render(data) {
   riskLabel.classList.toggle("warning", risk?.state === "warning");
 
   element("device-count").textContent = `${data.devices.length} 台`;
-  element("supply-devices").replaceChildren(...data.devices.map(deviceCard));
+  renderDevices(data.devices);
   element("vpp-name").textContent = point.name;
   element("vpp-supply").textContent = active ? power(point.supply_mw) : "—";
   element("vpp-detail").textContent = `汇总 ${point.device_count} 台装置的实时净出力`;
@@ -75,6 +98,7 @@ async function refresh() {
     render(await response.json());
     error.hidden = true;
   } catch (failure) {
+    diagram.removeAttribute("data-flowing");
     error.textContent = failure.message || "供电图数据暂不可用。";
     error.hidden = false;
   }

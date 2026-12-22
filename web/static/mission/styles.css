@@ -192,3 +192,12 @@ select, .button { border: 1px solid var(--line-2); background: var(--panel); col
 @media (max-width: 430px) {
   .ai-status, .ai-details { grid-template-columns: 1fr; }
 }
+
+.sidebar-device:hover:not([aria-current]), .nav-item:hover:not([aria-current]) { background: var(--panel-2); }
+
+@media (prefers-reduced-motion: no-preference) {
+  #view-live, #view-replay, #view-guide, #ai-result {
+    animation: fas-enter var(--motion-enter) var(--motion-ease) both;
+  }
+  .ai-console, .plasma, .event-ai { transition: border-color var(--motion-quick) ease; }
+}

@@ -4,11 +4,39 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Fusion Automation System</title>
+  <script>
+    (() => {
+      const [navigation] = performance.getEntriesByType("navigation");
+      const fromSite = document.referrer.startsWith(`${location.origin}/`);
+      if (location.hash || navigation?.type === "back_forward" ||
+          (fromSite && navigation?.type !== "reload") ||
+          !matchMedia("(prefers-reduced-motion: no-preference)").matches) return;
+
+      const listeners = new AbortController();
+      const { signal } = listeners;
+      function endIntro() {
+        document.documentElement.classList.remove("show-home-intro");
+        listeners.abort();
+      }
+
+      document.documentElement.classList.add("show-home-intro");
+      document.addEventListener("animationend", (event) => {
+        if (event.animationName === "home-intro-exit") endIntro();
+      }, { signal });
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" || event.key === "Tab") endIntro();
+      }, { signal });
+      window.addEventListener("pagehide", endIntro, { signal });
+    })();
+  </script>
   <link rel="stylesheet" href="/static/module-nav.css">
   <link rel="stylesheet" href="/static/home.css">
   <script type="module" src="/static/demo.js"></script>
 </head>
 <body>
+  <div class="home-intro" aria-hidden="true">
+    <div class="home-intro-inner"><span>Fusion<br>Automation<br>System</span></div>
+  </div>
   <header class="site-header">
     <div class="site-shell site-header-inner">
       <a class="site-brand" href="/" aria-label="FAS 首页">FAS</a>
@@ -26,7 +54,7 @@
   <main class="home-shell">
     <div class="module-title home-title">
       <div>
-        <h1>Fusion<br>Automation<br>System</h1>
+        <h1>Fusion Automation System</h1>
         <p class="home-lead">聚变装置数字孪生、Agent 协作与城市供电演示。</p>
       </div>
     </div>
