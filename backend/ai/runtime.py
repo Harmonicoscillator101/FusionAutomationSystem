@@ -37,14 +37,65 @@ def _lease(config, now: float) -> float:
     )
 
 
+def rule_review_reason(review, grid):
+    evidence = review["evidence"]
+    signal = evidence.get("signal")
+    if signal:
+        reason = f"{signal['label']}信号为 {signal['value']:g}。"
+        if evidence["local_protection"]:
+            reason += " 本地规则已执行保护，建议保持暂停并复查工况。"
+        else:
+            reason += " 建议观察后续变化，必要时由操作员批准暂停。"
+    elif review["kind"] == "demand":
+        reason = f"城市需求由 {evidence['previous_mw']:g} MW 变为 {evidence['demand_mw']:g} MW。"
+    else:
+        reason = "已检查这台装置的风险、运行阶段和净出力。"
+    return (f"{reason} 评估时库存补供 {grid['storage_discharge_mw']:.3f} MW，"
+            f"补供后缺口 {grid['shortfall_mw']:.3f} MW。")
+
+
+def log_review(session, review, reason, source):
+    now = demo.monotonic()
+    frame = None
+    if review["device_id"] in digital_twin.DEVICES:
+        device = digital_twin.device_metadata(review["device_id"])
+        state = digital_twin.current_state(device)
+        if demo.operations.device_context(state) == review["context"]:
+            frame = digital_twin.telemetry_device(device, state, now, digital_twin.utc_timestamp())
+    session.log(now, "系统管理 Agent", reason, frame, operation={
+        "event_id": review["event_id"], "source": source, "stage": "analysis",
+    })
+
+
+def prepare_reviews(config):
+    with digital_twin.state_lock:
+        session = demo.run
+        if not session or not session.active or session.scenario != "device_monitoring":
+            return
+        grid = demo.operation_grid(session.latest)
+        for review in session.reviews.values():
+            if review["status"] == "analyzing":
+                reason = rule_review_reason(review, grid)
+                fallback = config.requested_mode == "live" and not config.live
+                review.update(status="pending", source="fallback" if fallback else "mock", reason=reason,
+                              fallback_reason=config.fallback_reason if fallback else None, analysis_grid=grid,
+                              model_status="queued" if config.live else None)
+                log_review(session, review, reason, review["source"])
+            elif not config.live and review.get("model_status") in {"queued", "running"}:
+                review["model_status"] = "cancelled"
+
+
 def analyze_review(config):
+    prepare_reviews(config)
+    if not config.live:
+        return
     with digital_twin.state_lock:
         session = demo.run
         if not session or not session.active or session.scenario != "device_monitoring":
             return
         review = next((
             item for item in session.reviews.values()
-            if item["status"] == "analyzing"
+            if item["status"] == "pending" and item.get("model_status") == "queued"
             and not (
                 item["evidence"].get("local_protection")
                 and item["event_id"] in session.pulse_events.values()
@@ -52,69 +103,43 @@ def analyze_review(config):
         ), None)
         if review is None:
             return
+        review["model_status"] = "running"
         event_id = review["event_id"]
         payload = {**review, "current_grid": demo.operation_grid(session.latest)}
 
-    evidence = payload["evidence"]
-    grid = payload["current_grid"]
-    signal = evidence.get("signal")
-    reason = ""
-    if signal:
-        reason = f"{signal['risk_id']} 信号为 {signal['value']:g}。"
-        if evidence["local_protection"]:
-            reason += " 本地规则已执行保护，建议保持暂停并复查工况。"
-        else:
-            reason += " 建议观察后续变化，必要时由操作员批准暂停。"
-    elif payload["kind"] == "demand":
-        reason = f"城市需求由 {evidence['previous_mw']:g} MW 变为 {evidence['demand_mw']:g} MW。"
-    else:
-        reason = "已检查这台装置的风险、运行阶段和净出力。"
-    if pulse_result := payload.get("pulse_result"):
-        reason += (f" 本次脉冲于 {pulse_result['duration_ms']:.1f} 仿真 ms 结束，"
-                   f"净出力降至 {pulse_result['net_after_mw']:.3f} MW。")
-    reason += (f" 当前库存补供 {grid['storage_discharge_mw']:.3f} MW，"
-               f"补供后缺口 {grid['shortfall_mw']:.3f} MW。")
-    recommendation = payload["recommended_action"]
-    source = "mock"
+    response = None
     fallback_reason = None
-    if config.requested_mode == "live":
-        source = "fallback"
-        fallback_reason = config.fallback_reason
-    if config.live:
-        try:
-            response = build_provider(config).respond(
-                system=(
-                    "你是聚变数字孪生的运行 Agent。根据输入的异常信号、阈值、脉冲时间及最新供电信息，"
-                    "提出供人工审批的一个方案。返回 JSON，包含 event_id（与输入一致）、"
-                    "decision（observe/warn/protect）、confidence、reason（中文，引用证据与影响）及"
-                    "recommendation（输入 options 中的 id，排除 reject）。避免编造未提供的数值。"
-                ),
-                input=[{"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
-                tools=[],
-            )
-            options = {option["id"] for option in payload["options"]} - {"reject"}
-            if response.event_id != event_id or response.recommendation not in options or not response.reason:
-                raise ProviderError("模型方案缺少有效的事件 ID、动作或依据。")
-            recommendation = response.recommendation
-            reason = response.reason
-            source = "model"
-            fallback_reason = None
-        except ProviderError as error:
-            fallback_reason = error.message
-        except Exception:
-            fallback_reason = "真实模型暂不可用。"
+    try:
+        response = build_provider(config).respond(
+            system=(
+                "你是聚变数字孪生的运行 Agent。根据输入的异常信号、阈值、脉冲时间及最新供电信息，"
+                "提出供人工审批的一个方案。返回 JSON，包含 event_id（与输入一致）、"
+                "decision（observe/warn/protect）、confidence、reason（中文，引用证据与影响）及"
+                "recommendation（输入 options 中的 id，排除 reject）。避免编造未提供的数值。"
+            ),
+            input=[{"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
+            tools=[],
+        )
+        options = {option["id"] for option in payload["options"]} - {"reject"}
+        if response.event_id != event_id or response.recommendation not in options or not response.reason:
+            raise ProviderError("模型方案缺少有效的事件 ID、动作或依据。")
+    except ProviderError as error:
+        fallback_reason = error.message
+    except Exception:
+        fallback_reason = "真实模型暂不可用。"
 
     with digital_twin.state_lock:
-        if demo.run is not session or not session.active or review["status"] != "analyzing":
+        if (demo.run is not session or not session.active or session.reviews.get(event_id) is not review
+                or review["model_status"] != "running"):
             return
-        now = monotonic()
-        review.update(status="pending", source=source, reason=reason, recommended_action=recommendation,
-                      fallback_reason=fallback_reason, analysis_grid=grid)
-        frame = None
-        if review["device_id"] in digital_twin.DEVICES:
-            device = digital_twin.device_metadata(review["device_id"])
-            frame = digital_twin.telemetry_device(device, digital_twin.current_state(device), now, digital_twin.utc_timestamp())
-        session.log(now, "系统管理 Agent", reason, frame, operation={"event_id": event_id, "source": source})
+        if review["status"] != "pending":
+            review["model_status"] = "cancelled"
+        elif fallback_reason:
+            review.update(model_status="failed", source="fallback", fallback_reason=fallback_reason)
+        else:
+            review.update(model_status="complete", source="model", model_reason=response.reason,
+                          model_action=response.recommendation)
+            log_review(session, review, response.reason, "model")
 
 
 def supervisor_tick(now: float | None = None):
@@ -216,6 +241,18 @@ async def supervisor_loop():
 async def review_loop():
     import anyio
 
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(model_review_loop)
+        while True:
+            await anyio.sleep(0.5)
+            await anyio.to_thread.run_sync(prepare_reviews, get_config())
+
+
+async def model_review_loop():
+    import anyio
+
     while True:
         await anyio.sleep(0.5)
-        await anyio.to_thread.run_sync(analyze_review, get_config())
+        config = get_config()
+        if config.live:
+            await anyio.to_thread.run_sync(analyze_review, config)

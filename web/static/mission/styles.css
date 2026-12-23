@@ -81,6 +81,10 @@ select, .button { border: 1px solid var(--line-2); background: var(--panel); col
 #open-replay { width: 100%; }
 .replay-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.55rem; margin-bottom: 1rem; }
 .replay-controls input { flex: 1 1 8rem; accent-color: var(--accent); }
+.frc-replay-timeline { margin-bottom: 1rem; }
+.frc-replay-timeline label { font-size: .85rem; }
+.frc-replay-timeline canvas { display: block; width: 100%; height: 16rem; margin-block: .5rem; }
+.frc-replay-timeline input { accent-color: var(--accent); }
 .replay-controls output { min-width: 3.5rem; color: var(--muted); font-size: 0.8rem; text-align: right; }
 .replay-record h2 { margin-block: 0.35rem; }
 .replay-record p:not(.event-count), .guide-layout p, .guide-layout ol { color: var(--muted); font-size: 0.88rem; }

@@ -12,6 +12,7 @@ export function mountOperations(initial) {
   const mode = element("frc-mode");
   const status = element("device-operation-status");
   const link = element("device-review-link");
+  const review = element("device-review-request");
   const isFrc = initial.device.type === "frc";
   const risks = [...initial.risks];
   if (isFrc) risks.sort((left, right) => Number(right.risk_id === "translation_tilt") - Number(left.risk_id === "translation_tilt"));
@@ -50,6 +51,8 @@ export function mountOperations(initial) {
     }
     const eventId = state.instability?.event_id;
     link.hidden = !eventId;
+    review.hidden = !running || (!state.held && !eventId);
+    review.disabled = busy;
     if (eventId) link.href = `/mission?device=${encodeURIComponent(state.device.id)}&event=${eventId}#mission-decisions`;
   }
 
@@ -59,7 +62,11 @@ export function mountOperations(initial) {
     render(state);
     status.textContent = "";
     try {
-      await postOperation(demoDeviceUrl(runId, state.device.id, action), body);
+      const result = await postOperation(demoDeviceUrl(runId, state.device.id, action), body);
+      if (action === "analysis") {
+        window.location.href = `/mission?device=${encodeURIComponent(state.device.id)}&event=${result.event_id}#mission-decisions`;
+        return;
+      }
       status.textContent = action === "instabilities" ? "检测到异常，已提交 Agent 分析。" : "已切换工况。";
     } catch (error) {
       status.textContent = error.message;
@@ -72,5 +79,6 @@ export function mountOperations(initial) {
   types.addEventListener("change", () => render(state));
   inject.addEventListener("click", () => submit("instabilities", { risk_id: types.value, severity: severity.value }));
   mode.addEventListener("change", () => submit("frc-mode", { mode: mode.value }));
+  review.addEventListener("click", () => submit("analysis", {}));
   return render;
 }

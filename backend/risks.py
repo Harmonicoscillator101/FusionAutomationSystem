@@ -5,6 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 
+RISK_RANK = {"protection": 4, "warning": 3, "watch": 2, "unknown": 1, "normal": 0}
+
+
 RISK_DEFINITIONS: list[dict[str, Any]] = [
     {"risk_id": "tearing_mode", "label": "撕裂模不稳定性", "device_types": ["tokamak"], "signal": "tearing_signal", "unit": "normalized", "threshold_class": "demo", "threshold": {"watch": 0.25, "warning": 0.35, "protection": 0.70, "clear": 0.20}, "dwell_seconds": 1.0, "allowed_actions": ["observe", "warn", "protect"]},
     {"risk_id": "density_limit", "label": "密度极限", "device_types": ["tokamak", "stellarator", "frc"], "signal": "ne_over_limit", "unit": "normalized", "threshold_class": "demo", "threshold": {"watch": 0.70, "warning": 0.85, "protection": 1.00, "clear": 0.75}, "dwell_seconds": 1.0, "allowed_actions": ["observe", "warn", "ramp_down", "protect"]},
@@ -24,15 +27,20 @@ def definitions_for(device_type: str | None = None) -> list[dict[str, Any]]:
     return [dict(item) for item in RISK_DEFINITIONS if device_type is None or device_type in item["device_types"]]
 
 
-def _state(value: float, threshold: dict[str, float], inverse: bool = False) -> str:
-    if inverse:
-        if value <= threshold["protection"]: return "protection"
-        if value <= threshold["warning"]: return "warning"
-        if value <= threshold["watch"]: return "watch"
-        return "normal"
-    if value >= threshold["protection"]: return "protection"
-    if value >= threshold["warning"]: return "warning"
-    if value >= threshold["watch"]: return "watch"
+def crossed_threshold(risk, level):
+    value = risk["value"]
+    if value is None:
+        return False
+    limit = risk["threshold"][level]
+    return value <= limit if risk["risk_id"] == "magnet_quench_margin" else value >= limit
+
+
+def risk_state(risk):
+    if risk["value"] is None:
+        return "unknown"
+    for level in ("protection", "warning", "watch"):
+        if crossed_threshold(risk, level):
+            return level
     return "normal"
 
 
@@ -66,13 +74,34 @@ def evaluate_risks(frame: dict[str, Any], tearing_signal: float | None = None) -
     result = []
     for definition in definitions_for(device["type"]):
         value = signals.get(definition["signal"])
-        inverse = definition["risk_id"] == "magnet_quench_margin"
-        state = "unknown" if value is None else _state(float(value), definition["threshold"], inverse)
-        result.append({**definition, "state": state, "value": None if value is None else round(float(value), 4), "duration_seconds": 0.0, "trend": "stable", "evidence": [] if value is None else [f"{definition['signal']}={round(float(value), 4)}"], "source": "derived", "event_id": None})
+        risk = {**definition, "value": value}
+        result.append({
+            **risk, "state": risk_state(risk), "duration_seconds": 0.0, "trend": None,
+            "evidence": [] if value is None else [f"{definition['signal']}={value:g}"],
+            "source": "derived", "event_id": None,
+        })
     return result
 
 
 def summarize(risks: list[dict[str, Any]]) -> dict[str, Any]:
-    rank = {"protection": 4, "warning": 3, "watch": 2, "unknown": 1, "normal": 0}
-    highest = max(risks, key=lambda item: rank.get(item.get("state", "unknown"), 1), default=None)
-    return {"state": highest["state"] if highest else "unknown", "highest_risk_id": highest.get("risk_id") if highest else None, "highest_risk_label": highest.get("label") if highest else None, "active_count": sum(item.get("state") in {"watch", "warning", "protection"} for item in risks), "risk_count": len(risks)}
+    highest = max(risks, key=lambda item: (
+        RISK_RANK[effective_risk_state(item)], bool(item.get("protection_locked")),
+    ), default=None)
+    return {
+        "state": effective_risk_state(highest) if highest else "unknown",
+        "signal_state": highest["state"] if highest else "unknown",
+        "protection_locked": bool(highest and highest.get("protection_locked")),
+        "highest_risk_id": highest["risk_id"] if highest else None,
+        "highest_risk_label": highest["label"] if highest else None,
+        "active_count": sum(RISK_RANK[effective_risk_state(item)] >= RISK_RANK["watch"] for item in risks),
+        "risk_count": len(risks),
+    }
+
+
+def effective_risk_state(risk):
+    if risk.get("protection_locked"):
+        return "protection"
+    injected = risk.get("injected_signal")
+    if injected and RISK_RANK[injected["state"]] > RISK_RANK[risk["state"]]:
+        return injected["state"]
+    return risk["state"]

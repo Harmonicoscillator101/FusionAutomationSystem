@@ -82,7 +82,7 @@ DEVICES = {
     "tokamak-02": {
         "name": "托卡马克 02", "type": "tokamak", "type_label": "托卡马克",
         "model": "mast", "description": "D–³He 高离子温度演示工况",
-        "defaults": {"fuel": "dhe3", "te": 10.0, "ti": 35.0, "ne": 16.0},
+        "defaults": {"fuel": "dhe3", "te": 10.0, "ti": 35.0, "ne": 15.0},
     },
     "stellarator-01": {
         "name": "仿星器 01", "type": "stellarator", "type_label": "仿星器",
@@ -113,7 +113,8 @@ class DeviceState:
     frc_pulse: FrcPulse | None = None
     frc_mode: Literal["steady", "pulse"] = "steady"
     held: bool = False
-    injected_risk: dict | None = None
+    active_risk: dict | None = None
+    risk_crossings: dict[tuple[str, str], float] = field(default_factory=dict)
     demo_run_id: str | None = None
     demo_cycle: int = 0
     demo_fault: bool = False
@@ -190,6 +191,7 @@ def snapshot(device, state: DeviceState, now: float):
         outputs = calculate_outputs(state.inputs, volumes)
     if device["type"] == "frc":
         result["frc_mode"] = state.frc_mode
+    risk_phase = phase_for_aux
     if state.held and phase_for_aux == "steady":
         outputs = {**outputs, "gross_electric_mwe": 0.0, "electric_efficiency": 0.0}
         phase_for_aux = "protected"
@@ -213,13 +215,21 @@ def snapshot(device, state: DeviceState, now: float):
     outputs["recirc_fraction"] = round(recirc_fraction, 4)
     result["outputs"] = outputs
     actual = (result.get("pulse") or result.get("frc_pulse") or {}).get("actual_inputs", result["inputs"])
-    result.update(phase=phase_for_aux, actual_inputs=actual, held=state.held, instability=state.injected_risk)
-    result["risks"] = evaluate_risks(result)
-    if state.injected_risk:
-        for risk in result["risks"]:
-            if risk["risk_id"] == state.injected_risk["risk_id"]:
-                risk.update(state.injected_risk, source="injected")
-                break
+    result.update(phase=phase_for_aux, actual_inputs=actual, held=state.held, instability=state.active_risk)
+    result["risks"] = evaluate_risks({**result, "phase": risk_phase})
+    for risk in result["risks"]:
+        since = state.risk_crossings.get((risk["risk_id"], risk["state"]))
+        if since is not None:
+            risk["duration_seconds"] = round(max(0, now - since), 2)
+        incident = state.active_risk
+        if incident and risk["risk_id"] == incident["risk_id"]:
+            risk["event_id"] = incident["event_id"]
+            risk["protection_locked"] = state.held and incident["state"] == "protection"
+            injected = incident.get("injected_signal")
+            if injected:
+                risk["injected_signal"] = {
+                    **injected, "duration_seconds": round(max(0, now - injected["started"]), 2),
+                }
     result["risk_summary"] = summarize(result["risks"])
     if state.demo_run_id or external_active:
         result["demo"] = {
@@ -290,6 +300,11 @@ def reset_device_states() -> tuple[dict[str, dict], list[str]]:
                     stopped.append(device_id)
                 state.inputs = PlasmaInputs(**defaults)
                 state.pulse = None
+                state.frc_pulse = None
+                state.frc_mode = "steady"
+                state.held = False
+                state.active_risk = None
+                state.risk_crossings.clear()
                 state.external_fault = None
                 state.external_fault_station = None
                 state.external_fault_until = 0.0

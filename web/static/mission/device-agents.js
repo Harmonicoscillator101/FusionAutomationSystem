@@ -2,6 +2,7 @@ import { connectDemo } from "../demo-client.js";
 import { phases } from "../device-phases.js";
 import { demoDeviceUrl, postOperation } from "../operations.js";
 import { mountReviews } from "./reviews.js";
+import { mountFrcTimeline } from "./frc-timeline.js";
 
 const element = id => typeof document === "undefined" ? null : document.getElementById(id);
 const api = "/api/device-agents";
@@ -294,6 +295,7 @@ let selected = query.get("device");
 let view = Object.hasOwn(viewNames, query.get("view")) ? query.get("view") : "live";
 let replayEventId = null;
 let refreshReviews;
+let renderFrcTimeline;
 let latest;
 let pending = false;
 let catalogKey;
@@ -371,19 +373,27 @@ function renderChildren(children) {
 function renderRisks(frame) {
   const risks = frame.risks || [];
   const summary = frame.risk_summary || {};
-  element("mission-risk-summary").textContent = `${riskLabels[summary.state] || "监测中"} · ${summary.active_count || 0}/${summary.risk_count || risks.length} 项关注`;
+  const summaryLabel = summary.protection_locked ? "保护锁定中" : riskLabels[summary.state] || "监测中";
+  element("mission-risk-summary").textContent = `${summaryLabel} · ${summary.active_count || 0}/${summary.risk_count || risks.length} 项关注`;
   element("mission-risks").replaceChildren(...risks.map(risk => {
     const card = document.createElement("article");
-    card.className = `mission-risk mission-risk--${risk.state}`;
+    const state = risk.protection_locked ? "protection" : risk.state;
+    card.className = `mission-risk mission-risk--${state}`;
     const heading = document.createElement("strong");
     heading.textContent = risk.label;
     const badge = document.createElement("span");
-    badge.textContent = riskLabels[risk.state] || risk.state;
+    badge.textContent = risk.protection_locked ? "保护锁定中" : riskLabels[state] || state;
     const value = document.createElement("p");
-    value.textContent = risk.value == null ? "暂无信号" : `${Number(risk.value).toFixed(3)} / 1.000`;
+    value.textContent = risk.value == null ? "暂无实际信号" :
+      `实际 ${Number(risk.value).toFixed(3)} · ${riskLabels[risk.state] || risk.state}`;
     const threshold = document.createElement("small");
     threshold.textContent = `预警 ${risk.threshold.warning} · 保护 ${risk.threshold.protection}`;
     card.append(heading, badge, value, threshold);
+    if (risk.injected_signal) {
+      const injected = document.createElement("small");
+      injected.textContent = `模拟注入 ${risk.injected_signal.value.toFixed(3)} · ${riskLabels[risk.injected_signal.state]}`;
+      card.append(document.createElement("br"), injected);
+    }
     return card;
   }));
 }
@@ -479,6 +489,8 @@ function renderReplay(device) {
   element("replay-device").textContent = device ? `${device.name} · 事件历史快照` : "正在读取装置事件";
   element("replay-empty").hidden = Boolean(event);
   element("replay-body").hidden = !event;
+  const chartEventId = event?.event_id;
+  renderFrcTimeline?.(chartEventId ? recordedEvents.filter(item => item.event_id === chartEventId) : [], event);
   if (!event) return;
   element("replay-time").textContent = `${event.time_seconds.toFixed(1)} 演示秒`;
   element("replay-title").textContent = event.source ? `${event.actor} · ${eventSources[event.source]}` : event.actor;
@@ -1280,6 +1292,7 @@ function startAiConsole() {
 }
 
 if (typeof document !== "undefined") {
+renderFrcTimeline = mountFrcTimeline();
 refreshReviews = mountReviews({
   openReplay(review) {
     if (!latest) return;

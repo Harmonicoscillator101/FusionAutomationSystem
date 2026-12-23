@@ -245,7 +245,7 @@ class HealthAndResetTest(AgentTestBase):
         self.assertEqual(uniform["load_valley_elapsed_0"]["max_loading_line"], "武汉—深圳")
         self.assertAlmostEqual(uniform["load_valley_elapsed_0"]["max_loading"], 0.448, delta=0.002)
         default = reference["default_design"]
-        self.assertAlmostEqual(default["design_gross_mw"]["tokamak-02"], 0.0388, places=3)
+        self.assertAlmostEqual(default["design_gross_mw"]["tokamak-02"], 0.0341, places=3)
         self.assertAlmostEqual(default["load_valley_elapsed_0"]["curtailed_mw"], 0.898, delta=0.01)
 
     def test_reset_demo_clears_agent_runtime_and_devices(self) -> None:

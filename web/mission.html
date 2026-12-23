@@ -161,6 +161,14 @@
             <input id="replay-range" type="range" min="0" max="0" value="0">
             <output id="replay-position" for="replay-range"></output>
           </div>
+          <section id="frc-replay-timeline" class="panel frc-replay-timeline" aria-labelledby="frc-replay-title" hidden>
+            <div class="panel-heading">
+              <h2 id="frc-replay-title">FRC 异常时间线</h2>
+              <label><input id="frc-replay-full" type="checkbox"> 展开至后续决策</label>
+            </div>
+            <canvas id="frc-replay-chart" role="img" aria-label="FRC 风险信号与净出力曲线" aria-describedby="frc-replay-caption"></canvas>
+            <p id="frc-replay-caption" class="ai-note"></p>
+          </section>
           <div class="activity-layout">
             <article class="panel replay-record">
               <p id="replay-time" class="event-count"></p>

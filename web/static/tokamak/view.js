@@ -71,27 +71,36 @@ function updateRisks(state) {
   const panel = element("risk-panel");
   panel.hidden = false;
   const summary = state.risk_summary || {};
-  element("risk-summary").textContent = `${riskLabels[summary.state] || "监测中"} · ${summary.active_count || 0}/${summary.risk_count || 0} 项关注`;
+  const summaryLabel = summary.protection_locked ? "保护锁定中" : riskLabels[summary.state] || "监测中";
+  element("risk-summary").textContent = `${summaryLabel} · ${summary.active_count || 0}/${summary.risk_count || 0} 项关注`;
   element("risk-list").replaceChildren(...(state.risks || []).map(risk => {
     const card = document.createElement("article");
-    card.className = `risk-card risk-card--${risk.state}`;
+    const state = risk.protection_locked ? "protection" : risk.state;
+    card.className = `risk-card risk-card--${state}`;
     const heading = document.createElement("div");
     heading.className = "risk-card-heading";
     const title = document.createElement("strong");
     title.textContent = risk.label;
     const badge = document.createElement("span");
     badge.className = "risk-badge";
-    badge.textContent = riskLabels[risk.state] || risk.state;
+    badge.textContent = risk.protection_locked ? "保护锁定中" : riskLabels[state] || state;
     heading.append(title, badge);
     const value = document.createElement("p");
     value.className = "risk-value";
-    value.textContent = risk.value == null ? "暂无信号" : `${Number(risk.value).toFixed(3)} ${risk.unit}`;
+    value.textContent = risk.value == null ? "暂无实际信号" :
+      `实际 ${Number(risk.value).toFixed(3)} ${risk.unit} · ${riskLabels[risk.state] || risk.state}`;
     const threshold = document.createElement("p");
     threshold.className = "risk-threshold";
     threshold.textContent = `关注 ${risk.threshold.watch} · 预警 ${risk.threshold.warning} · 保护 ${risk.threshold.protection}`;
     const evidence = document.createElement("small");
     evidence.textContent = risk.evidence?.join(" · ") || "等待有效信号";
     card.append(heading, value, threshold, evidence);
+    if (risk.injected_signal) {
+      const injected = document.createElement("p");
+      injected.className = "risk-threshold";
+      injected.textContent = `模拟注入 ${risk.injected_signal.value.toFixed(3)} · ${riskLabels[risk.injected_signal.state]}`;
+      card.append(injected);
+    }
     return card;
   }));
 }

@@ -17,7 +17,7 @@ from .plasma import calculate_outputs, equilibrium_volumes
 from .power_storage import PowerStorage
 from . import operations
 from .frc_pulse import FrcPulse
-from .risks import evaluate_risks, summarize
+from .risks import RISK_RANK, effective_risk_state, evaluate_risks, summarize
 from .tokamak_pulse import RAMP_UP_SECONDS, TokamakPulse
 
 
@@ -89,7 +89,8 @@ class DemoRun:
     demand_revision: int = 0
     pulse_events: dict[str, str] = field(default_factory=dict)
     pulse_samples: dict[str, float] = field(default_factory=dict)
-    resume_devices: set[str] = field(default_factory=set)
+    resume_devices: dict[str, str] = field(default_factory=dict)
+    protection_reports: list[str] = field(default_factory=list)
 
     @property
     def allows_live_decision(self) -> bool:
@@ -164,7 +165,8 @@ def standby_summary():
 
 def start_cycle(state: DeviceState, at: float):
     state.pulse = TokamakPulse.start(at, state.inputs)
-    state.injected_risk = None
+    state.active_risk = None
+    state.risk_crossings.clear()
     state.demo_cycle += 1
     state.record_change()
 
@@ -174,7 +176,8 @@ def connect_device(session: DemoRun, device, state: DeviceState, now: float):
     state.demo_cycle = 0
     state.demo_fault = False
     state.held = False
-    state.injected_risk = None
+    state.active_risk = None
+    state.risk_crossings.clear()
     if device["type"] == "tokamak":
         if state.pulse and state.pulse.elapsed(now) < state.pulse.duration:
             state.demo_cycle = 1
@@ -269,10 +272,15 @@ def collect(session: DemoRun, now: float, observe_mock: bool = True):
             frc_ready = not state.frc_pulse or state.frc_pulse.phase(state.frc_pulse.elapsed_ms(now)) == "complete"
             tokamak_ready = not pulse or pulse.elapsed(now) >= pulse.duration
             if frc_ready and tokamak_ready:
-                state.held = False
-                state.injected_risk = None
-                session.resume_devices.discard(device["id"])
-                state.record_change()
+                event_id = session.resume_devices.pop(device["id"])
+                blocked = operations.blocking_resume_risk(device, state)
+                if not blocked:
+                    state.held = False
+                    state.active_risk = None
+                    state.record_change()
+                frame = telemetry_device(device, state, now, sampled_at)
+                message = f"{blocked['label']}仍超限，装置保持暂停。" if blocked else "已解除暂停，允许装置恢复运行。"
+                session.log(now, "安全子 Agent", message, frame, operation={"event_id": event_id, "stage": "resume"})
         if pulse and not state.demo_fault and not state.held and now >= pulse.started + pulse.duration:
             # Keep cycle times on the simulation clock even if a browser is closed.
             cycles = max(1, int((now - pulse.started) // pulse.duration))
@@ -283,8 +291,14 @@ def collect(session: DemoRun, now: float, observe_mock: bool = True):
         if state.frc_mode == "pulse" and not state.held and operations.frc_can_restart(state, now):
             state.frc_pulse = FrcPulse(now, state.inputs)
             state.demo_cycle += 1
-            state.injected_risk = None
+            state.active_risk = None
+            state.risk_crossings.clear()
             state.record_change()
+            frame = telemetry_device(device, state, now, sampled_at)
+        if session.scenario == "device_monitoring":
+            review = operations.monitor_risks(session, device, state, frame, now)
+            if review and review["evidence"]["local_protection"]:
+                session.protection_reports.append(review["event_id"])
             frame = telemetry_device(device, state, now, sampled_at)
         if joined:
             session.log(now, "系统", f"{device['name']} 已加入演示，开始采集装置工况。", frame)
@@ -318,7 +332,7 @@ def collect(session: DemoRun, now: float, observe_mock: bool = True):
             "id": device["id"], "name": device["name"], "type": device["type"], "type_label": device["type_label"],
             "phase": frame["phase"], "sampled_at": frame["sampled_at"],
             "cycle": state.demo_cycle, "fault": state.demo_fault or state.held,
-            "instability": state.injected_risk,
+            "instability": state.active_risk,
             "condition": frame["actual_inputs"],
             "gross_mwe": frame["outputs"]["gross_electric_mwe"],
             "aux_mwe": frame["outputs"]["auxiliary_mw"],
@@ -326,6 +340,7 @@ def collect(session: DemoRun, now: float, observe_mock: bool = True):
             "risks": frame["risks"],
             "risk_summary": frame["risk_summary"],
         })
+    operations.expire_device_reviews(session)
     return readings
 
 
@@ -399,21 +414,26 @@ def frame_at(session: DemoRun, now: float, readings=None, observe_mock: bool = T
                 event="tearing_mode", event_id=incident.id, source=incident.source,
                 summary=f"{fault_device['name']} · {label}",
             )
-        summaries = [reading.get("risk_summary", {}) for reading in readings]
-        highest = max(summaries, key=lambda item: {"protection": 4, "warning": 3, "watch": 2, "unknown": 1, "normal": 0}.get(item.get("state"), 0), default={})
+        summaries = [reading["risk_summary"] for reading in readings if reading.get("risk_summary")]
+        highest = max(summaries, key=lambda item: (
+            RISK_RANK[item["state"]], bool(item.get("protection_locked")),
+        ), default={})
         risk["summary_data"] = highest
         if session.scenario == "device_monitoring" and readings:
             systems_risks = [
                 {**item, "device_id": reading["id"], "device_name": reading["name"]}
-                for reading in readings for item in reading["risks"]
+                for reading in readings for item in reading.get("risks", [])
             ]
             risk["risks"] = systems_risks
-            priority = {"protection": 3, "warning": 2, "watch": 1}
-            top = max(systems_risks, key=lambda item: priority.get(item["state"], 0), default=None)
-            if top and top["state"] in priority:
-                risk.update(state=top["state"], device_id=top["device_id"], device_name=top["device_name"],
-                            event=top["risk_id"], event_id=top.get("event_id"),
-                            summary=f"{top['device_name']} · {top['label']}")
+            top = max(systems_risks, key=lambda item: (
+                RISK_RANK[effective_risk_state(item)], bool(item.get("protection_locked")),
+            ), default=None)
+            if top and RISK_RANK[effective_risk_state(top)] >= RISK_RANK["watch"]:
+                locked = top.get("protection_locked", False)
+                label = f"{top['label']} · 保护锁定中" if locked else top["label"]
+                risk.update(state=effective_risk_state(top), device_id=top["device_id"], device_name=top["device_name"],
+                            event=top["risk_id"], event_id=top.get("event_id"), protection_locked=locked,
+                            signal_state=top["state"], summary=f"{top['device_name']} · {label}")
     else:
         risk = {
             "state": "standby",
@@ -443,6 +463,14 @@ def frame_at(session: DemoRun, now: float, readings=None, observe_mock: bool = T
         "risk": risk,
         "events": list(session.events),
     }
+    for event_id in session.protection_reports:
+        grid = operation_grid(session.latest)
+        session.reviews[event_id]["evidence"]["grid"] = grid
+        session.log(now, "电力子 Agent", "保护后按实时缺口调度电力库存。",
+                    operation={"event_id": event_id, "grid": grid, "stage": "dispatch"})
+    if session.protection_reports:
+        session.latest["events"] = list(session.events)
+        session.protection_reports.clear()
     return session.latest
 
 
@@ -587,13 +615,13 @@ def set_demand(run_id: str, settings: DemandSettings):
                 if review["kind"] == "demand" and review["status"] in {"analyzing", "pending"}:
                     review["status"] = "superseded"
             review = operations.queue_review(
-                session, now, "demand", "城市用电需求变更", ("keep_demand", "restore_demand"),
+                session, "demand", "城市用电需求变更", ("keep_demand", "restore_demand"),
                 "restore_demand" if frame["grid"]["shortfall_mw"] > 0.0005 else "keep_demand",
                 {"previous_mw": previous, "previous_mode": previous_mode, "demand_mw": session.demand_mw,
                  "revision": session.demand_revision, "grid": operation_grid(frame)},
             )
             session.log(now, "电力子 Agent", f"城市需求由 {previous:g} MW 调整为 {session.demand_mw:g} MW。",
-                        operation={"event_id": review["event_id"]})
+                        operation={"event_id": review["event_id"], "stage": "demand"})
             return frame_at(session, now, readings)
         return frame
 
@@ -618,6 +646,7 @@ class FrcModeSettings(BaseModel):
 
 class ReviewDecision(BaseModel):
     action: str
+    version: Annotated[int, Field(ge=1)] = 1
 
 
 @router.post("/{run_id}/devices/{device_id}/instabilities")
@@ -630,12 +659,10 @@ def inject_instability(run_id: str, device_id: str, settings: InjectionSettings)
         if session.scenario != "device_monitoring" or state.demo_run_id != run_id:
             raise HTTPException(409, "请从总览启动全系统演示。")
         review = operations.inject(session, device, state, now, settings.risk_id, settings.severity)
-        frame = frame_at(session, now)
-        review["evidence"]["grid"] = operation_grid(frame)
         if review["evidence"]["local_protection"]:
-            session.log(now, "电力子 Agent", "保护后按实时缺口调度电力库存。",
-                        operation={"event_id": review["event_id"], "grid": operation_grid(frame)})
-            frame_at(session, now)
+            session.protection_reports.append(review["event_id"])
+        frame = frame_at(session, now)
+        review["evidence"].setdefault("grid", operation_grid(frame))
         return review
 
 
@@ -647,13 +674,14 @@ def set_frc_mode(run_id: str, device_id: str, settings: FrcModeSettings):
         if device["type"] != "frc" or session.scenario != "device_monitoring":
             raise HTTPException(409, "只有参与当前演示的 FRC 可切换工况。")
         state = current_state(device)
-        if state.demo_run_id != run_id or state.held or state.injected_risk or device_id in session.pulse_events:
+        if state.demo_run_id != run_id or state.held or state.active_risk or device_id in session.pulse_events:
             raise HTTPException(409, "当前无法切换工况，请先处理装置异常。")
         now = monotonic()
         if state.frc_mode != settings.mode:
             state.frc_mode = settings.mode
             state.frc_pulse = FrcPulse(now, state.inputs) if settings.mode == "pulse" else None
             state.demo_cycle = 1 if state.frc_pulse else 0
+            state.risk_crossings.clear()
             state.record_change()
         frame_at(session, now)
         return telemetry_device(device, state, now, utc_timestamp())
@@ -676,21 +704,23 @@ def request_review_analysis(run_id: str, device_id: str):
         device = device_metadata(device_id)
         state = current_state(device)
         now = monotonic()
+        frame_at(session, now)
         for review in session.reviews.values():
-            if review["device_id"] == device_id and review["status"] in {"analyzing", "pending"}:
+            if review["device_id"] == device_id and review["status"] in operations.OPEN_REVIEWS:
                 return review
         frame = telemetry_device(device, state, now, utc_timestamp())
         evidence = {"risks": frame["risks"], "phase": frame["phase"], "actual_inputs": frame["actual_inputs"],
                     "net_before_mw": frame["outputs"]["net_electric_mwe"], "frc_pulse": frame.get("frc_pulse")}
-        actionable = [risk for risk in frame["risks"] if risk["state"] in {"warning", "protection"}]
+        actionable = any(effective_risk_state(risk) in {"warning", "protection"} for risk in frame["risks"])
         if state.held:
-            evidence["active_instability_id"] = state.injected_risk["event_id"] if state.injected_risk else None
             options = ("continue", "resume")
         else:
             options = ("continue", "pause_next" if state.frc_pulse else "hold") if actionable else ("continue",)
+            if operations.can_clear_warning(state):
+                options += ("clear_warning",)
         return operations.queue_review(
-            session, now, "manual_analysis", f"{device['name']} · 工况分析",
-            options, "continue", evidence, device_id=device_id,
+            session, "manual_analysis", f"{device['name']} · 工况分析",
+            options, "continue", evidence, device_id=device_id, context=operations.device_context(state),
         )
 
 
@@ -698,10 +728,15 @@ def request_review_analysis(run_id: str, device_id: str):
 def review_decision(run_id: str, event_id: str, settings: ReviewDecision):
     with state_lock:
         session = active_run(run_id)
+        now = monotonic()
+        frame_at(session, now)
         review = session.reviews.get(event_id)
         if review is None:
             raise HTTPException(404, "找不到这条待审方案。")
-        now = monotonic()
+        if review["version"] != settings.version:
+            raise HTTPException(409, "方案已升级，请查看最新版本后再决策。")
+        if review["status"] == "expired":
+            raise HTTPException(409, review["expired_reason"])
         operations.decide(session, review, settings.action, now)
         frame_at(session, now)
         return review
@@ -751,7 +786,8 @@ def stop_demo(run_id: str):
             state.frc_pulse = None
             state.frc_mode = "steady"
             state.held = False
-            state.injected_risk = None
+            state.active_risk = None
+            state.risk_crossings.clear()
             state.demo_run_id = None
             state.demo_cycle = 0
             state.demo_fault = False
