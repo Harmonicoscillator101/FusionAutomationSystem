@@ -9,12 +9,27 @@ const controls = {
 };
 const aiMode = element("home-ai-select");
 const aiModeNote = element("home-ai-mode");
+const aiDownload = element("home-ai-download");
+const aiConnection = element("home-ai-connection");
+const aiConnectionFields = aiConnection.querySelector("fieldset");
+const aiProvider = element("home-ai-provider");
+const aiModel = element("home-ai-model");
+const aiCustomModel = element("home-ai-custom");
+const aiKey = element("home-ai-key");
+const aiForget = element("home-ai-forget");
+const aiConnectionNote = element("home-ai-connection-note");
+const modelChoices = {
+  deepseek: ["deepseek-flash", "deepseek-chat", "deepseek-reasoner"],
+  openai: ["gpt-5-mini", "gpt-5", "gpt-4.1-mini", "gpt-4.1"],
+};
 const canvas = element("demo-power-chart");
 const power = value => value.toFixed(3) + " MW";
 const deviceRows = new Map();
 const riskStateLabels = { normal: "正常", watch: "关注", warning: "预警", protection: "保护", unknown: "未知" };
 let state;
 let aiStatus;
+let aiActionPending = false;
+let aiStatusRequest = 0;
 
 function describeHomeAiMode(status) {
   if (!status || typeof status !== "object") return null;
@@ -42,7 +57,7 @@ function describeHomeAiMode(status) {
   }
   return {
     state: "mock",
-    note: "当前由 Mock 规则生成分析方案。",
+    note: status.public_demo ? "公网演示 · Mock 模式" : "当前由 Mock 规则生成分析方案。",
     warning: false,
   };
 }
@@ -55,18 +70,54 @@ function renderHomeAiMode() {
   if (aiModeNote.textContent !== note) aiModeNote.textContent = note;
   aiModeNote.dataset.aiState = fallback ? "fallback" : mode.state;
   aiModeNote.classList.toggle("demo-warning", Boolean(fallback || mode.warning));
-  aiMode.value = aiStatus.mode === "live" ? aiStatus.provider : "mock";
+}
+
+function updateModelFields() {
+  const custom = aiModel.value === "";
+  element("home-ai-custom-label").hidden = !custom;
+  aiCustomModel.required = custom;
+  const existing = Boolean(aiStatus?.key_available && aiStatus.provider === aiProvider.value);
+  aiKey.placeholder = existing ? "留空沿用当前密钥" : "粘贴该服务商的密钥";
+  aiForget.hidden = !aiStatus?.session_key;
+}
+
+function loadModelChoices() {
+  const provider = aiProvider.value;
+  const models = modelChoices[provider];
+  const current = aiStatus?.provider === provider ? aiStatus.model : models[0];
+  aiModel.replaceChildren(...[...new Set([current, ...models].filter(Boolean))].map(model => new Option(model, model)));
+  aiModel.add(new Option("输入其他模型 ID", ""));
+  aiCustomModel.value = "";
+  updateModelFields();
+}
+
+function refreshAiControls() {
+  aiMode.value = aiStatus.mode === "live" ? "live" : "mock";
+  aiConnection.hidden = aiStatus.public_demo || aiMode.value !== "live";
+  aiProvider.value = aiStatus.provider in modelChoices ? aiStatus.provider : "deepseek";
+  loadModelChoices();
+  renderHomeAiMode();
 }
 
 async function loadHomeAiMode() {
+  if (aiActionPending) return;
+  const version = ++aiStatusRequest;
   try {
-    const response = await fetch("/api/ai/status", { cache: "no-store" });
+    const response = await fetch("/api/ai/status?include_connection=true", { cache: "no-store" });
     if (!response.ok) throw new Error("无法读取 AI 模式");
-    aiStatus = await response.json();
-    renderHomeAiMode();
+    const status = await response.json();
+    if (version !== aiStatusRequest) return;
+    const editing = !aiConnection.hidden && aiConnection.contains(document.activeElement);
+    aiStatus = status;
+    if (editing) {
+      renderHomeAiMode();
+      updateModelFields();
+    } else {
+      refreshAiControls();
+    }
     aiMode.disabled = false;
   } catch {
-    aiModeNote.textContent = "暂时无法读取 AI 模式。";
+    if (version === aiStatusRequest) aiModeNote.textContent = "暂时无法读取 AI 模式。";
   }
 }
 
@@ -193,19 +244,76 @@ function render(snapshot, pending) {
   }
 }
 
-aiMode.addEventListener("change", async () => {
-  aiMode.disabled = true;
+function showConnectionNote(message, error = false) {
+  aiConnectionNote.textContent = message;
+  aiConnectionNote.hidden = !message;
+  aiConnectionNote.classList.toggle("demo-warning", error);
+}
+
+async function updateAiConnection(action, progress) {
+  aiActionPending = true;
+  aiStatusRequest++;
+  aiMode.disabled = aiConnectionFields.disabled = true;
+  showConnectionNote(progress);
   try {
-    const selection = aiMode.value;
-    aiStatus = await postOperation("/api/ai/mode", selection === "mock"
-      ? { mode: "mock" } : { mode: "live", provider: selection });
-    renderHomeAiMode();
+    aiStatus = await action();
+    aiKey.value = "";
+    refreshAiControls();
+    showConnectionNote(aiStatus.live ? "连接验证通过，真实 AI 已启用。" : "");
   } catch (error) {
-    renderHomeAiMode();
-    aiModeNote.textContent = error.message;
+    if (aiMode.value === "mock") {
+      aiMode.value = aiStatus?.live ? "live" : "mock";
+      aiModeNote.textContent = error.message;
+    } else {
+      showConnectionNote(error.message, true);
+    }
   } finally {
-    aiMode.disabled = false;
+    aiActionPending = false;
+    aiMode.disabled = aiConnectionFields.disabled = false;
   }
+}
+
+aiMode.addEventListener("change", () => {
+  aiStatusRequest++;
+  if (aiStatus.public_demo) {
+    aiMode.value = "mock";
+    aiDownload.hidden = false;
+    return;
+  }
+  if (aiMode.value === "live") {
+    aiConnection.hidden = false;
+    showConnectionNote("");
+    aiProvider.focus();
+  } else if (aiStatus.live) {
+    updateAiConnection(async () => ({
+      ...aiStatus, ...await postOperation("/api/ai/mode", { mode: "mock" }),
+    }), "正在切换模式…");
+  } else {
+    aiConnection.hidden = true;
+    aiKey.value = "";
+  }
+});
+aiProvider.addEventListener("change", () => {
+  aiKey.value = "";
+  showConnectionNote("");
+  loadModelChoices();
+});
+aiModel.addEventListener("change", updateModelFields);
+aiConnection.addEventListener("submit", event => {
+  event.preventDefault();
+  if (aiStatus?.public_demo) return;
+  const model = (aiModel.value || aiCustomModel.value).trim();
+  updateAiConnection(() => postOperation("/api/ai/connection", {
+    provider: aiProvider.value, model, api_key: aiKey.value.trim(),
+  }), "正在验证密钥和模型…");
+});
+aiForget.addEventListener("click", () => {
+  updateAiConnection(async () => {
+    const response = await fetch("/api/ai/connection", { method: "DELETE" });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || "无法清除密钥。");
+    return result;
+  }, "正在清除密钥…");
 });
 window.addEventListener("focus", loadHomeAiMode);
 loadHomeAiMode();

@@ -99,6 +99,14 @@
 .demo button.demo-primary { background: var(--accent); color: var(--cream); font-weight: 750; }
 .demo button.demo-primary:hover:not(:disabled) { background: var(--accent-strong); }
 .demo button:disabled { opacity: .55; cursor: default; }
+.model-connection { flex-basis: 100%; max-width: 48rem; }
+.model-connection fieldset { min-width: 0; margin: 0; border: 1px solid var(--line); padding: .8rem; }
+.model-connection legend { font-size: .9rem; font-weight: 750; }
+.model-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: .7rem; }
+.model-fields :is(input, select) { width: 100%; min-width: 0; box-sizing: border-box; }
+.demand-settings [hidden] { display: none; }
+.model-actions { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: .65rem; }
+.model-connection .demo-warning { color: var(--red); }
 
 .demo-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .7rem; margin: 0; }
 .demo-metrics div { padding: .75rem .85rem; border: 1px solid var(--line); border-top: 3px solid var(--ink); background: var(--panel-2); }

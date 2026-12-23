@@ -577,9 +577,11 @@ def start_demo(settings: DemoStartSettings | None = None):
             raise HTTPException(422, "判定模式仅用于自动撕裂模演示。")
         session = DemoRun(uuid4().hex, now, demand, mode, now, scenario=scenario, decision_mode=decision_mode)
         if decision_mode == "live":
-            from .ai.config import get_config
+            from .ai.config import PUBLIC_DEMO_MESSAGE, get_config
 
             config = get_config()
+            if config.public_demo:
+                raise HTTPException(403, PUBLIC_DEMO_MESSAGE)
             if not config.live or not config.configured:
                 raise HTTPException(409, "请先在 AI Mission 启动真实 AI 模式。")
             if not config.auto_enabled:

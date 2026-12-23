@@ -3,23 +3,68 @@
 from __future__ import annotations
 
 import logging
+from threading import Lock
 from time import monotonic
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import ValidationError
 
 from .. import demo, digital_twin
 from .audit import audit_log
-from .config import AIConfigError, get_config, set_runtime_mode
+from .config import (
+    AIConfigError, PUBLIC_DEMO_MESSAGE, activate_runtime_connection, clear_runtime_connection, get_config,
+    prepare_runtime_connection, public_demo_enabled, set_runtime_mode,
+)
 from .orchestrator import AnalysisBusy, is_busy, run_analysis
-from .schemas import AnalyzeRequest, ModeRequest, TakeoverRequest
+from .providers import ProviderError, verify_connection
+from .schemas import AnalyzeRequest, ConnectionRequest, ModeRequest, TakeoverRequest
 
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/ai", tags=["ai"])
+connection_lock = Lock()
+CONNECTION_ERRORS = {
+    "auth": "密钥无效，或账户没有所选模型的调用权限。",
+    "rate_limit": "服务商限制了请求频率或额度。请检查账户余额和限额。",
+    "bad_request": "服务商拒绝了所选模型的请求。请检查模型 ID。",
+    "timeout": "连接模型超时，请稍后重试。",
+}
+
+
+def connection_origin(request: Request) -> None:
+    require_live_ai()
+    if request.url.hostname not in {"127.0.0.1", "localhost", "::1"}:
+        raise HTTPException(403, "请在本机配置模型。")
+    if request.headers.get("origin") != str(request.base_url).rstrip("/"):
+        raise HTTPException(403, "请从当前 FAS 页面提交模型设置。")
+
+
+async def read_connection(request: Request, _: None = Depends(connection_origin)) -> ConnectionRequest:
+    if request.headers.get("content-type", "").split(";", 1)[0] != "application/json":
+        raise HTTPException(415, "请提交 JSON 格式的模型设置。")
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > 8192:
+            raise HTTPException(413, "模型设置过长。")
+    try:
+        return ConnectionRequest.model_validate_json(body)
+    except ValidationError:
+        raise HTTPException(422, "请选择服务商，检查模型 ID 和密钥长度。") from None
+
+
+def check_mode_available() -> None:
+    if is_busy():
+        raise HTTPException(409, "Agent 分析进行中，请等待当前分析结束后再切换模式。")
+
+
+def require_live_ai() -> None:
+    if public_demo_enabled():
+        raise HTTPException(403, PUBLIC_DEMO_MESSAGE)
 
 
 @router.get("/status")
-def read_status():
+def read_status(include_connection: bool = False):
     config = get_config()
     with digital_twin.state_lock:
         session = demo.run
@@ -29,7 +74,7 @@ def read_status():
         auto_managed = bool(
             active and session and session.scenario == "auto_tearing_mode" and session.ai_auto_defer
         )
-    return {
+    status = {
         **config.safe_summary(),
         "takeover": takeover,
         "active_run_id": active_run_id,
@@ -37,6 +82,11 @@ def read_status():
         "busy": is_busy(),
         "last_run": audit_log.last(),
     }
+    if include_connection:
+        status.update(key_available=bool(config.api_key), session_key=config.session_key)
+    if config.public_demo:
+        status["public_demo"] = True
+    return status
 
 
 @router.post("/analyze")
@@ -67,16 +117,58 @@ def analyze(request: AnalyzeRequest | None = None):
 def switch_mode(request: ModeRequest):
     """Switch mode or provider for the running process."""
 
-    if is_busy():
-        raise HTTPException(409, "Agent 分析进行中，请等待当前分析结束后再切换模式。")
+    if request.mode == "live":
+        require_live_ai()
+    if not connection_lock.acquire(blocking=False):
+        raise HTTPException(409, "正在验证模型连接。")
     try:
-        config = set_runtime_mode(request.mode, request.provider)
-    except AIConfigError as error:
-        raise HTTPException(422, str(error)) from error
+        check_mode_available()
+        try:
+            config = set_runtime_mode(request.mode, request.provider)
+        except AIConfigError as error:
+            raise HTTPException(422, str(error)) from error
+    finally:
+        connection_lock.release()
     if request.mode == "live" and not config.live:
         reason = config.fallback_reason or "真实模型不可用，已回退到 Mock。"
         raise HTTPException(409, reason)
     return read_status()
+
+
+@router.post("/connection")
+def connect_model(settings: ConnectionRequest = Depends(read_connection)):
+    if not connection_lock.acquire(blocking=False):
+        raise HTTPException(409, "正在验证模型连接。")
+    try:
+        check_mode_available()
+        key = settings.api_key.get_secret_value().strip()
+        if key and (not key.isascii() or any(ord(character) < 33 or ord(character) > 126 for character in key)):
+            raise HTTPException(422, "API 密钥包含无效字符。")
+        try:
+            config = prepare_runtime_connection(settings.provider, settings.model, key)
+            verify_connection(config)
+        except AIConfigError as error:
+            raise HTTPException(422, str(error)) from None
+        except ProviderError as error:
+            message = CONNECTION_ERRORS.get(error.code, f"模型连接失败。请确认模型 ID 可用。{error.message}")
+            raise HTTPException(422, message) from None
+        check_mode_available()
+        activate_runtime_connection(config)
+    finally:
+        connection_lock.release()
+    return read_status(include_connection=True)
+
+
+@router.delete("/connection", dependencies=[Depends(connection_origin)])
+def forget_connection():
+    if not connection_lock.acquire(blocking=False):
+        raise HTTPException(409, "正在验证模型连接。")
+    try:
+        check_mode_available()
+        clear_runtime_connection()
+    finally:
+        connection_lock.release()
+    return read_status(include_connection=True)
 
 
 @router.get("/runs")

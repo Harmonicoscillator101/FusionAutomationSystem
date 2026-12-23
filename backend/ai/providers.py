@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Any, Protocol, runtime_checkable
 
 from openai import (
@@ -426,6 +427,17 @@ class ChatCompletionsProvider:
                 raise _translate_error(error, self.provider_label) from None
         self._client = client
 
+    def verify_connection(self) -> None:
+        prompt = 'Reply with this JSON object: {"status":"ok"}.'
+        request = self._build_request([{"role": "user", "content": prompt}], [])
+        with self._client:
+            try:
+                completion = self._client.with_options(max_retries=0).chat.completions.create(**request)
+            except Exception as error:
+                raise _translate_error(error, self.provider_label) from None
+        if not completion.choices:
+            raise ProviderError(f"{self.provider_label} 未返回有效的测试响应。", code="invalid_response")
+
     # -- public API ---------------------------------------------------------
 
     def respond(self, *, system: str, input: list[dict], tools: list[dict]) -> ModelResponse:
@@ -589,3 +601,9 @@ def build_provider(config: AIConfig) -> ModelProvider | None:
         return None
     adapter = {"deepseek": DeepSeekProvider, "openai": OpenAIProvider}.get(config.provider)
     return adapter(config) if adapter else None
+
+
+def verify_connection(config: AIConfig) -> None:
+    adapter = {"deepseek": DeepSeekProvider, "openai": OpenAIProvider}[config.provider]
+    probe_config = replace(config, max_output_tokens=128, timeout_seconds=min(config.timeout_seconds, 12))
+    adapter(probe_config).verify_connection()

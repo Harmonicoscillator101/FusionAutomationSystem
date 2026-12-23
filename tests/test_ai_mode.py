@@ -7,9 +7,13 @@ import unittest
 from unittest.mock import patch
 
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 
+from backend import demo, digital_twin
 from backend.ai import config, routes
+from backend.ai.providers import ProviderError
 from backend.ai.schemas import ModeRequest
+from backend.main import app
 
 
 class RuntimeModeSwitchTest(unittest.TestCase):
@@ -100,6 +104,74 @@ class RuntimeModeSwitchTest(unittest.TestCase):
             self.assertFalse(config.get_config().live)
             config.reset_runtime_mode()
             self.assertTrue(config.get_config().live)
+
+    def test_verified_session_connection_and_clear(self) -> None:
+        url = "http://127.0.0.1:8008"
+        key = "new-session-key"
+        headers = {"Origin": url}
+        with patch.dict(os.environ, self._env(FAS_AI_API_KEY=""), clear=True):
+            client = TestClient(app, base_url=url)
+            with patch.object(routes, "verify_connection") as verify:
+                response = client.post("/api/ai/connection", headers=headers, json={
+                    "provider": "openai", "model": "gpt-4.1-mini", "api_key": key,
+                })
+            self.assertEqual(response.status_code, 200)
+            verified = verify.call_args.args[0]
+            self.assertEqual((verified.api_key, verified.base_url), (key, "https://api.openai.com/v1"))
+            self.assertEqual(config.get_config().model, "gpt-4.1-mini")
+            self.assertNotIn(key, response.text)
+            self.assertTrue(response.json()["session_key"])
+            self.assertEqual(client.post("/api/ai/mode", json={"mode": "mock"}).status_code, 200)
+            self.assertEqual(client.post("/api/ai/mode", json={"mode": "live"}).status_code, 200)
+            self.assertEqual(client.delete("/api/ai/connection", headers=headers).json()["mode"], "mock")
+            self.assertFalse(config.get_config().api_key)
+
+    def test_failed_or_cross_origin_connection_leaves_current_mode(self) -> None:
+        url = "http://127.0.0.1:8008"
+        key = "unverified-session-key"
+        payload = {"provider": "openai", "model": "gpt-5-mini", "api_key": key}
+        with patch.dict(os.environ, self._env(), clear=True):
+            client = TestClient(app, base_url=url)
+            routes.switch_mode(ModeRequest(mode="live", provider="deepseek"))
+            rejected = client.post("/api/ai/connection", headers={"Origin": "https://example.org"}, json=payload)
+            self.assertEqual(rejected.status_code, 403)
+            invalid = client.post("/api/ai/connection", headers={"Origin": url}, json={**payload, "model": "??"})
+            self.assertEqual(invalid.status_code, 422)
+            self.assertNotIn(key, invalid.text)
+            with patch.object(routes, "verify_connection", side_effect=ProviderError("refused", code="auth")):
+                failed = client.post("/api/ai/connection", headers={"Origin": url}, json=payload)
+            self.assertEqual(failed.status_code, 422)
+            self.assertNotIn(key, failed.text)
+            self.assertEqual((config.get_config().mode, config.get_config().provider), ("live", "deepseek"))
+
+    def test_public_demo_ignores_live_credentials_and_rejects_live_requests(self) -> None:
+        url = "http://127.0.0.1:8008"
+        payload = {"provider": "openai", "model": "gpt-5-mini", "api_key": "test-key"}
+        with (
+            patch.dict(os.environ, self._env(FAS_AI_MODE="live", FAS_PUBLIC_DEMO="1"), clear=True),
+            patch.object(routes, "verify_connection") as verify,
+            patch.object(demo, "run", None),
+            patch.object(digital_twin, "states", {}),
+        ):
+            client = TestClient(app, base_url=url)
+            status = client.get("/api/ai/status?include_connection=true").json()
+            self.assertEqual((status["requested_mode"], status["mode"]), ("mock", "mock"))
+            self.assertTrue(status["public_demo"])
+            self.assertFalse(status["key_available"])
+            self.assertFalse(config.get_config().api_key)
+            requests = [
+                client.post("/api/ai/mode", json={"mode": "live", "provider": "openai"}),
+                client.post("/api/ai/connection", headers={"Origin": url}, json=payload),
+                client.post("/api/demo/start", json={"scenario": "auto_tearing_mode", "decision_mode": "live"}),
+            ]
+            for response in requests:
+                self.assertEqual(response.status_code, 403)
+                self.assertIn("GitHub Releases", response.json()["detail"])
+            verify.assert_not_called()
+            self.assertEqual(client.post("/api/ai/mode", json={"mode": "mock"}).status_code, 200)
+            response = client.post("/api/demo/start", json={"scenario": "device_monitoring"})
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.json()["active"])
 
 
 if __name__ == "__main__":

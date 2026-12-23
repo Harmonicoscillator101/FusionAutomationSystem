@@ -110,6 +110,7 @@ select, .button { border: 1px solid var(--line-2); background: var(--panel); col
 .ai-console-heading h2 { font-size: 1.12rem; }
 .ai-console-heading p { max-width: 54rem; margin-top: 0.32rem; color: var(--muted); font-size: 0.83rem; }
 .ai-console-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.ai-console-actions [hidden] { display: none; }
 .ai-status { display: grid; grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr)); gap: 0.7rem 0.9rem; margin-top: 0.9rem; padding-top: 0.9rem; border-top: 1px solid var(--line); }
 .ai-status > div { min-width: 0; }
 .ai-status dt { color: var(--muted); font-size: 0.77rem; }

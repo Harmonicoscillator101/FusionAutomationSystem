@@ -69,11 +69,12 @@
             </div>
             <div class="ai-console-actions" role="group" aria-label="系统管理 Agent 操作">
               <button id="ai-mode-toggle" class="button" type="button" disabled title="切换 Mock 与当前真实 AI 服务商">读取模式中…</button>
-              <a class="button" href="/#home-ai-select">选择 AI 服务商</a>
+              <a id="ai-settings-link" class="button" href="/#model-settings">配置服务商和模型</a>
               <button id="run-ai-analysis" class="button button-accent" type="button" aria-describedby="ai-readonly-hint">运行 Agent 分析</button>
               <button id="toggle-takeover" class="button" type="button" aria-describedby="ai-takeover-hint ai-readonly-hint" disabled>人工接管</button>
             </div>
           </div>
+          <p id="ai-download-note" class="ai-note" role="status" hidden>公网版仅提供 Mock 演示。体验真实 AI，请前往 <a href="https://github.com/Harmonicoscillator101/FusionAutomationSystem/releases" target="_blank" rel="noopener noreferrer">GitHub Releases 下载 Windows 桌面版</a>。</p>
           <p id="ai-status-note" class="ai-note warning" role="status" hidden></p>
           <p id="ai-console-error" class="ai-error" role="alert" hidden></p>
           <dl class="ai-status" id="ai-status">

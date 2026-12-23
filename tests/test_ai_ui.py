@@ -53,9 +53,7 @@ class AiMissionPageTest(unittest.TestCase):
 
     def test_ai_console_is_loaded_from_native_module(self) -> None:
         self.assertIn('/static/mission/device-agents.js', self.mission_html)
-        self.assertNotIn("cdn.", self.mission_html)
-        self.assertNotIn("http://", self.mission_html)
-        self.assertNotIn("https://", self.mission_html)
+        self.assertNotRegex(self.mission_html, r'<(?:script|link)\b[^>]*(?:src|href)="https?://')
 
     def test_ai_console_wires_all_endpoints_and_fallback_copy(self) -> None:
         for endpoint in (

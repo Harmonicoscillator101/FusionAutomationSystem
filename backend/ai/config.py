@@ -7,13 +7,15 @@ key or the raw provider response; it only sees the safe status summary.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from threading import Lock
 from typing import Literal, Mapping
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ENV_FILE = PROJECT_ROOT / ".env"
+PUBLIC_DEMO_MESSAGE = "公网版仅提供 Mock 演示。体验真实 AI，请前往 GitHub Releases 下载 Windows 桌面版。"
 Mode = Literal["mock", "live"]
 ProviderName = Literal["deepseek", "openai"]
 
@@ -30,6 +32,8 @@ DEFAULT_BASE_URLS: dict[ProviderName, str] = {
 # Runtime override selected from the web UI.  It is deliberately in-memory:
 # a restart falls back to the .env / OS environment configuration.
 _runtime_selection: tuple[Mode, ProviderName | None] | None = None
+_runtime_connection: AIConfig | None = None
+_settings_lock = Lock()
 
 
 class AIConfigError(ValueError):
@@ -40,9 +44,11 @@ class AIConfigError(ValueError):
 class AIConfig:
     requested_mode: Mode = "mock"
     mode: Mode = "mock"
+    public_demo: bool = False
     provider: ProviderName = DEFAULT_PROVIDER
     model: str = DEFAULT_MODELS[DEFAULT_PROVIDER]
-    api_key: str = ""
+    api_key: str = field(default="", repr=False)
+    session_key: bool = False
     base_url: str = DEFAULT_BASE_URLS[DEFAULT_PROVIDER]
     timeout_seconds: float = 20.0
     max_output_tokens: int = 1200
@@ -199,6 +205,12 @@ def _parse_int(values: Mapping[str, str], name: str, default: int, low: int, hig
     return parsed
 
 
+def public_demo_enabled(env: Mapping[str, str] | None = None) -> bool:
+    default = os.environ.get("FAS_PUBLIC_DEMO", "")
+    value = env.get("FAS_PUBLIC_DEMO", default) if env is not None else default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
 def load_config(
     env: Mapping[str, str] | None = None, *, selection: tuple[Mode, ProviderName | None] | None = None,
 ) -> AIConfig:
@@ -208,6 +220,8 @@ def load_config(
     and records ``fallback_reason`` so the UI can show the safe fallback.
     """
 
+    if public_demo_enabled(env):
+        return AIConfig(public_demo=True)
     values, env_file = _resolved_env(env)
     raw_mode = selection[0] if selection else (values.get("FAS_AI_MODE") or "mock").strip().lower()
     if raw_mode not in {"mock", "live"}:
@@ -261,9 +275,11 @@ def load_config(
 def get_config(env: Mapping[str, str] | None = None) -> AIConfig:
     """Return a usable configuration; never raise to the request path."""
 
-    selection = _runtime_selection
+    with _settings_lock:
+        selection = _runtime_selection
+        connection = _runtime_connection
     try:
-        return load_config(env, selection=selection)
+        return _selected_config(env, selection, connection)
     except AIConfigError as error:
         try:
             values, _ = _resolved_env(env)
@@ -276,25 +292,66 @@ def get_config(env: Mapping[str, str] | None = None) -> AIConfig:
         return fallback.fallback_config(str(error))
 
 
+def _selected_config(
+    env: Mapping[str, str] | None, selection: tuple[Mode, ProviderName | None] | None, connection: AIConfig | None,
+) -> AIConfig:
+    config = load_config(env, selection=selection)
+    if not config.public_demo and connection and connection.provider == config.provider:
+        return replace(
+            config, model=connection.model, api_key=connection.api_key, base_url=connection.base_url,
+            session_key=connection.session_key, mode=config.requested_mode, fallback_reason=None,
+        )
+    return config
+
+
 def set_runtime_mode(mode: Mode, provider: ProviderName | None = None) -> AIConfig:
     """Apply a usable selection for this process without editing the environment file."""
 
     global _runtime_selection
     if mode not in {"mock", "live"}:
         raise AIConfigError("FAS_AI_MODE 必须是 mock 或 live")
-    current = _runtime_selection
-    selected = (mode, provider if provider is not None else current[1] if current else None)
-    config = load_config(selection=selected)
-    if mode == "mock" or config.live:
-        _runtime_selection = selected
-    return config
+    with _settings_lock:
+        current = _runtime_selection
+        selected = (mode, provider if provider is not None else current[1] if current else None)
+        config = _selected_config(None, selected, _runtime_connection)
+        if mode == "mock" or config.live:
+            _runtime_selection = selected
+        return config
+
+
+def prepare_runtime_connection(provider: ProviderName, model: str, api_key: str) -> AIConfig:
+    with _settings_lock:
+        config = _selected_config(None, ("live", provider), _runtime_connection)
+    if config.public_demo:
+        raise AIConfigError(PUBLIC_DEMO_MESSAGE)
+    if api_key:
+        config = replace(config, api_key=api_key, base_url=DEFAULT_BASE_URLS[provider], session_key=True)
+    if not config.api_key:
+        raise AIConfigError("请输入所选服务商的 API 密钥。")
+    return replace(config, model=model, mode="live", fallback_reason=None)
+
+
+def activate_runtime_connection(connection: AIConfig) -> None:
+    global _runtime_connection, _runtime_selection
+    with _settings_lock:
+        _runtime_connection = connection
+        _runtime_selection = ("live", connection.provider)
+
+
+def clear_runtime_connection() -> None:
+    global _runtime_connection, _runtime_selection
+    with _settings_lock:
+        _runtime_connection = None
+        _runtime_selection = ("mock", _runtime_selection[1] if _runtime_selection else None)
 
 
 def reset_runtime_mode() -> None:
     """Drop any in-process override; used by tests and local resets."""
 
-    global _runtime_selection
-    _runtime_selection = None
+    global _runtime_selection, _runtime_connection
+    with _settings_lock:
+        _runtime_selection = None
+        _runtime_connection = None
 
 
 def runtime_mode() -> Mode | None:

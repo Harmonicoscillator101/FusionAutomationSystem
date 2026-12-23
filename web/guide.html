@@ -25,6 +25,7 @@
   </header>
   <main class="site-shell guide-shell">
     <div class="module-title"><h1>使用文档</h1></div>
+    <p>项目地址 <a href="https://github.com/Harmonicoscillator101/FusionAutomationSystem" target="_blank" rel="noopener noreferrer">github.com/Harmonicoscillator101/FusionAutomationSystem</a></p>
     <nav class="guide-jumps" aria-label="文档目录">
       <a href="#web">网页端</a>
       <a href="#desktop">Windows 应用</a>
@@ -36,8 +37,8 @@
         <h2 id="web-title">网页端</h2>
         <ol>
           <li>已有访问地址时，直接在浏览器打开。若要在 Windows 本机启动源码版，从仓库双击 <code>scripts\start-fas.bat</code>。默认地址为 <code>http://127.0.0.1:8000/</code>。</li>
-          <li>默认使用 Mock，可直接在总览点击「启动全系统演示」。</li>
-          <li>接入真实 AI 时，在<strong>运行网页服务的机器</strong>上编辑仓库根目录的 <code>.env</code>，可先复制 <code>.env.example</code>。按下文填写后重启服务，再刷新网页。访问他人部署的网页时，由服务管理员配置。</li>
+          <li>公网版使用 Mock，可直接在总览点击「启动全系统演示」。体验真实 AI，请前往 <a href="https://github.com/Harmonicoscillator101/FusionAutomationSystem/releases" target="_blank" rel="noopener noreferrer">GitHub Releases 下载 Windows 桌面版</a>。</li>
+          <li>本机运行源码版时，也可在总览填入密钥并选择模型。网页服务重启后需重新输入密钥。</li>
         </ol>
       </section>
       <section class="guide-panel" id="desktop" aria-labelledby="desktop-title">
@@ -45,7 +46,7 @@
         <ol>
           <li>双击 <code>FAS.exe</code>。应用需要 Microsoft Edge WebView2 Runtime，会在自己的窗口打开总览。</li>
           <li>首次可直接离线使用 Mock。关闭窗口会结束本地服务。</li>
-          <li>接入真实 AI 时，在文件资源管理器打开 <code>%LOCALAPPDATA%\FusionAutomationSystem</code>，创建名为 <code>.env</code> 的纯文本文件。按下文填写后，关闭并重新打开 <code>FAS.exe</code>。</li>
+          <li>直接在应用总览选择「真实 AI」，填入密钥并选择模型。退出应用时会清除本次输入的密钥。</li>
         </ol>
       </section>
     </div>
@@ -60,12 +61,14 @@
     </section>
     <section class="guide-panel" id="deepseek" aria-labelledby="deepseek-title">
       <h2 id="deepseek-title">接入真实 AI</h2>
-      <p>在 OpenAI API 平台或 DeepSeek 平台获取密钥。按上方对应版本找到 <code>.env</code>，配置要使用的服务商。两项都填写后可在首页切换。</p>
-      <pre><code>FAS_AI_OPENAI_API_KEY=你的OpenAI密钥
-FAS_AI_DEEPSEEK_API_KEY=你的DeepSeek密钥</code></pre>
-      <p>保留 <code>FAS_AI_MODE=mock</code> 可让系统以 Mock 启动。重启相应版本后，在总览选择 OpenAI 或 DeepSeek。OpenAI 默认使用 <code>gpt-5-mini</code>，可通过 <code>FAS_AI_OPENAI_MODEL</code> 选择账户有权调用的模型。</p>
+      <ol>
+        <li>从 OpenAI API 平台或 DeepSeek 平台获取 API 密钥。</li>
+        <li>在桌面版或本机源码版的<a href="/#model-settings">总览</a>把 Agent 模式切到「真实 AI」，选服务商和模型。也可输入账户有权调用的其他模型 ID。</li>
+        <li>粘贴密钥并点击「验证并启用」。验证会向服务商发送一次简短的测试请求。启用后，AI Mission 会显示正在使用的模型。</li>
+        <li>需要恢复确定性规则时选择 Mock。需要立即移除刚输入的密钥时，在连接表单点击「清除会话密钥」。</li>
+      </ol>
       <p>启动演示后，修改一次城市需求，再到 AI Mission 查看模型提供方及分析结果。连接失败时，审批卡会显示规则回退与原因。</p>
-      <p>真实 AI 需要联网。密钥保存在运行服务的机器上，请勿将 <code>.env</code> 随代码或应用分发。</p>
+      <p>真实 AI 需要联网。页面输入的密钥仅保存在本地服务内存中。</p>
     </section>
   </main>
 </body>

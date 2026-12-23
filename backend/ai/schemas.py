@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 
 Decision = Literal["observe", "warn", "protect"]
@@ -365,3 +365,11 @@ class ModeRequest(BaseModel):
 
     mode: Literal["mock", "live"]
     provider: Literal["deepseek", "openai"] | None = None
+
+
+class ConnectionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider: Literal["deepseek", "openai"]
+    model: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$")
+    api_key: SecretStr = Field(default=SecretStr(""), max_length=2048)

@@ -73,13 +73,32 @@
         </div>
       </div>
       <p class="demo-error" id="demo-error" role="status" hidden></p>
-      <div class="demand-settings" aria-label="演示运行设置">
+      <div class="demand-settings" id="model-settings" aria-label="演示运行设置">
         <label for="home-ai-select">Agent 模式<select id="home-ai-select" disabled>
           <option value="mock">Mock</option>
-          <option value="deepseek">真实 AI（DeepSeek）</option>
-          <option value="openai">真实 AI（OpenAI）</option>
+          <option value="live">真实 AI</option>
         </select></label>
         <p id="home-ai-mode" class="demo-note" role="status" data-ai-state="default">正在读取 AI 模式</p>
+        <p id="home-ai-download" class="demo-note" role="status" hidden>公网版仅提供 Mock 演示。体验真实 AI，请前往 <a href="https://github.com/Harmonicoscillator101/FusionAutomationSystem/releases" target="_blank" rel="noopener noreferrer">GitHub Releases 下载 Windows 桌面版</a>。</p>
+        <form id="home-ai-connection" class="model-connection" hidden>
+          <fieldset>
+            <legend>连接模型</legend>
+            <div class="model-fields">
+              <label>服务商<select id="home-ai-provider">
+                <option value="deepseek">DeepSeek</option><option value="openai">OpenAI</option>
+              </select></label>
+              <label>模型<select id="home-ai-model"></select></label>
+              <label id="home-ai-custom-label" hidden>模型 ID<input id="home-ai-custom" type="text" maxlength="160" spellcheck="false" autocapitalize="off"></label>
+              <label class="model-key">API 密钥<input id="home-ai-key" type="password" maxlength="2048" autocomplete="off" spellcheck="false" aria-describedby="home-ai-key-note"></label>
+            </div>
+            <p class="demo-note" id="home-ai-key-note">密钥仅保存在本地服务内存中，关闭应用或重启服务后需要重新输入。</p>
+            <div class="model-actions">
+              <button type="submit" class="demo-primary">验证并启用</button>
+              <button type="button" id="home-ai-forget" hidden>清除会话密钥</button>
+            </div>
+            <p class="demo-note" id="home-ai-connection-note" role="status" hidden></p>
+          </fieldset>
+        </form>
         <p class="demo-note"><a href="/network#demand-control">修改城市用电需求</a></p>
       </div>
       <dl class="demo-metrics">

@@ -43,6 +43,7 @@ def should_no_cache(path: str) -> bool:
 
     return (
         path in NO_CACHE_PAGE_PATHS
+        or path == "/api/ai/connection"
         or path.startswith("/digital-twin/")
         or path.endswith(".html")
         or path.startswith("/static/")

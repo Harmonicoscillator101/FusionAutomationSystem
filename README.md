@@ -14,7 +14,7 @@ AI Mission 支持 Mock 确定性规则、DeepSeek 和 OpenAI。真实模型读�
 
 从 [GitHub Releases](https://github.com/Harmonicoscillator101/FusionAutomationSystem/releases) 下载 Windows x64 ZIP，解压后双击 `FAS.exe`。系统需要 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。应用内置 Python 和本地服务，默认 Mock 演示可离线运行。
 
-解压包包含 `.env.example`。如需使用 OpenAI 或 DeepSeek，在 `%LOCALAPPDATA%\FusionAutomationSystem` 创建 `.env`，添加相应密钥，然后重新打开应用。装置登记和日志也保存在该目录。开发者可在已经建立 `.venv` 的仓库根目录运行 `.\scripts\build-desktop.ps1`，产物位于 `dist/FAS.exe`。
+如需使用 OpenAI 或 DeepSeek，在应用总览把 Agent 模式切到「真实 AI」，选择服务商与模型，粘贴 API 密钥并点击「验证并启用」。装置登记和日志保存在 `%LOCALAPPDATA%\FusionAutomationSystem`。开发者可在已经建立 `.venv` 的仓库根目录运行 `.\scripts\build-desktop.ps1`，产物位于 `dist/FAS.exe`。
 
 ### 网页版
 
@@ -40,9 +40,19 @@ python -m venv .venv
 
 默认无需任何密钥即可按 Mock 模式运行。当前 `requirements.txt` 已包含 DeepSeek 所需的官方 `openai` SDK；真实模型配置见下文。
 
+### 公网演示
+
+在 Python 托管平台安装 `requirements.txt`，设置环境变量 `FAS_PUBLIC_DEMO=1`，再用以下命令启动服务。平台应提供 `PORT` 和 HTTPS 访问地址。
+
+```sh
+uvicorn backend.main:app --host 0.0.0.0 --port "$PORT"
+```
+
+公网版只运行 Mock。访客在总览或 AI Mission 尝试启用真实 AI 时，会看到 GitHub Releases 的桌面版下载入口。同一服务实例内的访客共享演示状态。
+
 ## 演示流程
 
-在总览选择 Mock、DeepSeek 或 OpenAI 后启动全系统演示。托卡马克循环运行有限脉冲，仿星器保持稳态，FRC 默认按形成、压缩、短时维持、衰减循环运行，可在装置详情切换为稳态。FRC 的 1 演示秒对应 10 仿真毫秒。电网页可在演示运行中修改城市用电需求，初始需求取启动时预计净出力的 95%。
+在总览选择 Mock 或真实 AI 后启动全系统演示。托卡马克循环运行有限脉冲，仿星器保持稳态，FRC 默认按形成、压缩、短时维持、衰减循环运行，可在装置详情切换为稳态。FRC 的 1 演示秒对应 10 仿真毫秒。电网页可在演示运行中修改城市用电需求，初始需求取启动时预计净出力的 95%。
 
 每次采样先更新数字孪生，再汇总装置的 `outputs.net_electric_mwe`。当发电不足时，电力子 Agent 按缺口和库存约束补供城市，页面显示补供后的实际缺口。有余电时优先用余电充库。聚变出力已满足城市需求时，演示还假设有一路独立电源以 0.2 MW 慢充，计入库存恢复功率。充放电按演示秒积分为电量。
 
@@ -56,11 +66,11 @@ python -m venv .venv
 
 ## 真实 AI 模式
 
-DeepSeek 系统管理 Agent 和 OpenAI 适配器使用同一个审批流程。配置完成后可从首页选择模型提供方，也可在 AI Mission 选择「启动真实 AI 模式」启用当前提供方。
+DeepSeek 系统管理 Agent 和 OpenAI 适配器使用同一个审批流程。本机网页和桌面版均可在总览里选择服务商、选择预设模型或输入其他模型 ID，再用 API 密钥验证连接。验证通过后立即启用模型。
 
-在网页服务的仓库根目录或桌面版的 `%LOCALAPPDATA%\FusionAutomationSystem` 中编辑 `.env`。设置 `FAS_AI_OPENAI_API_KEY` 后即可在首页选择 OpenAI。默认模型为 `gpt-5-mini`，可用 `FAS_AI_OPENAI_MODEL` 覆盖。也可配置 `FAS_AI_DEEPSEEK_API_KEY`，让两个服务商同时可选。原有 `FAS_AI_API_KEY` 继续供 `FAS_AI_PROVIDER` 指定的默认服务商使用。
+界面输入的密钥保存在当前本地服务的内存中。切回 Mock 后仍可沿用当前密钥，也可点击「清除会话密钥」立即删除并回到 Mock。关闭桌面版或重启网页服务时会清除会话密钥。
 
-默认 `FAS_AI_MODE=mock`，无需密钥即可完成演示。接入真实 Agent 时，在仓库根目录创建 `.env`（参考 `.env.example`；`.env` 已被 `.gitignore` 忽略，密钥只放在后端，不进仓库、不下发浏览器）：
+开发者仍可通过环境变量或 `.env` 预设启动配置。源码版使用仓库根目录，桌面版使用 `%LOCALAPPDATA%\FusionAutomationSystem`。支持 `FAS_AI_OPENAI_API_KEY`、`FAS_AI_DEEPSEEK_API_KEY`，以及默认服务商的通用配置。默认 `FAS_AI_MODE=mock`。
 
 ```text
 FAS_AI_MODE=live
@@ -84,7 +94,7 @@ FAS_AI_API_KEY=<DeepSeek API key>
 
 AI Mission 页面显示当前模式、模型、回退原因、最近分析（decision/confidence/reason/子 Agent 证据/工具调用/策略结果）和最近审计。“系统管理 Agent”控制台里有：
 
-- **启动真实 AI 模式 / 切回 Mock 模式**：在网页内运行时切换当前进程的 AI 模式；切换为 live 需要后端已配置可用的 `FAS_AI_API_KEY`，否则会提示回退原因并保持/恢复 Mock。该切换只在当前服务进程内生效，重启服务后仍以 `.env` 为准。
+- **启动真实 AI 模式 / 切回 Mock 模式**切换当前服务的 AI 模式。第一次连接或更换模型时，通过「配置服务商和模型」返回总览。
 - **运行 Agent 分析**：在手动场景随时触发一次真实/模拟分析；活动演示中还可以“人工接管”。
 
 ## 当前接口
@@ -107,6 +117,8 @@ AI Mission 页面显示当前模式、模型、回退原因、最近分析（dec
 | `GET /api/ai/runs` | 读取最近 Agent 分析审计记录，可带 `?limit=20` |
 | `POST /api/ai/takeover` | 人工接管或恢复 Agent 处置，提交 `{"run_id": "...", "active": true}` |
 | `POST /api/ai/mode` | 切换运行时 AI 模式，提交 `{"mode": "mock"}` 或 `{"mode": "live", "provider": "openai"}`，提供方也可选 `deepseek` |
+| `POST /api/ai/connection` | 本机页面验证并启用服务商、模型和会话密钥 |
+| `DELETE /api/ai/connection` | 清除当前会话的模型配置并切回 Mock |
 
 `GET /api/demo/supply` 还返回 `storage`，Agent 可通过 `read_city_supply` 读取同一份供电快照。`virtual_grid_point.supply_mw` 是装置净出力汇总，`city.served_mw` 是城市实际获供。`city.generation_deficit_mw` 为补供前的缺口，`city.shortfall_mw` 为补供后的剩余缺口。库存使用 MWh 记录电量，使用 MW 记录余电充入（`fusion_charge_mw`）、模拟慢充（`recovery_mw`）和放电（`discharge_mw`）。
 

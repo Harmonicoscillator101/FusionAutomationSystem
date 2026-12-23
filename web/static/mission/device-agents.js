@@ -212,6 +212,7 @@ export function normalizeAiStatus(raw) {
   return {
     requested_mode: requested,
     mode,
+    public_demo: raw.public_demo === true,
     provider: asText(raw.provider) || "deepseek",
     model: asText(raw.model) || "deepseek-flash",
     configured: typeof raw.configured === "boolean" ? raw.configured : mode === "live",
@@ -836,6 +837,7 @@ function updateAiStatusNote() {
 
 function renderAiActionState() {
   const modeButton = element("ai-mode-toggle");
+  const settingsLink = element("ai-settings-link");
   const runButton = element("run-ai-analysis");
   const takeoverButton = element("toggle-takeover");
   const demoActive = latest?.active === true;
@@ -844,10 +846,11 @@ function renderAiActionState() {
   const statusBusy = !aiStatusFailed && aiStatus?.busy === true;
   const running = aiAnalyzing || statusBusy;
   const live = aiStatus?.mode === "live" && aiStatus?.live !== false;
+  const publicDemo = aiStatus?.public_demo === true;
   const fallback = Boolean(aiStatus?.fallback)
     || (aiStatus?.requested_mode === "live" && aiStatus?.mode !== "live");
   if (modeButton) {
-    modeButton.disabled = aiModeBusy || running || !aiStatus || aiStatusFailed;
+    modeButton.disabled = !publicDemo && (aiModeBusy || running || !aiStatus || aiStatusFailed);
     modeButton.textContent = aiModeBusy
       ? "切换中…"
       : live
@@ -856,10 +859,11 @@ function renderAiActionState() {
           ? "重试真实 AI 模式"
           : "启动真实 AI 模式";
     modeButton.setAttribute("aria-busy", aiModeBusy ? "true" : "false");
-    modeButton.title = live
-      ? "运行时切换回确定性 Mock 规则；自动场景会重新由 Mock 阈值管理。重启服务后以 .env 为准。"
-      : `切换到 ${providerLabel(aiStatus?.provider)} 模式。请先在后端配置对应密钥。`;
+    modeButton.title = publicDemo ? "查看 Windows 桌面版下载方式"
+      : live ? "切回确定性 Mock 规则"
+        : `切换到 ${providerLabel(aiStatus?.provider)} 模式`;
   }
+  if (settingsLink) settingsLink.hidden = publicDemo;
   runButton.disabled = running;
   runButton.textContent = aiAnalyzing ? "分析中…" : statusBusy ? "自动分析中…" : "运行 Agent 分析";
   runButton.setAttribute("aria-busy", running ? "true" : "false");
@@ -1247,6 +1251,10 @@ async function toggleAiTakeover() {
 }
 
 async function toggleAiMode() {
+  if (aiStatus?.public_demo) {
+    element("ai-download-note").hidden = false;
+    return;
+  }
   if (aiModeBusy || !aiStatus || aiAnalyzing || (!aiStatusFailed && aiStatus.busy)) return;
   const target = aiStatus.mode === "live" ? "mock" : "live";
   aiModeBusy = true;
