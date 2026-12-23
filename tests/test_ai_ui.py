@@ -78,8 +78,10 @@ class HomeAiModeTest(unittest.TestCase):
         demo_js = (ROOT / "web" / "static" / "demo.js").read_text(encoding="utf-8")
         self.assertIn('id="home-ai-mode"', index_html)
         self.assertIn("/api/ai/status", demo_js)
-        self.assertIn("撕裂模逐步加重（DeepSeek Agent）", demo_js)
-        self.assertIn("Mock 模式", index_html)
+        self.assertIn('id="home-ai-select"', index_html)
+        self.assertIn("/api/ai/mode", demo_js)
+        self.assertNotIn('id="demo-trigger-fault"', index_html)
+        self.assertIn('href="/network#demand-control"', index_html)
 
     def test_readme_documents_real_agent_and_endpoints(self) -> None:
         content = (ROOT / "README.md").read_text(encoding="utf-8")

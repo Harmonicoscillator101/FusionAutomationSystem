@@ -30,6 +30,8 @@
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 1rem/1.55 var(--sans); }
 a { color: var(--accent); }
+.decision-notice { position: sticky; top: .5rem; z-index: 8; padding: .75rem 1rem; border: 1px solid var(--amber); background: var(--amber-soft); }
+.decision-notice a { font-weight: 750; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .site-shell { width: min(84rem, calc(100% - 3rem)); margin-inline: auto; }
 .site-header { color: var(--cream); background: var(--ink); border-bottom: 4px solid var(--accent); }

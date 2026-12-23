@@ -1,4 +1,5 @@
 import { phases } from "../device-phases.js";
+import { postOperation } from "../operations.js";
 
 const element = id => document.getElementById(id);
 const power = value => value === null || value === undefined ? "—" : `${Number(value).toFixed(3)} MW`;
@@ -6,6 +7,32 @@ const modeLabel = mode => ({ preset: "预设需求", manual: "手动需求" })[m
 const cards = new Map();
 const deviceList = element("supply-devices");
 const diagram = element("supply-diagram");
+const demandForm = element("demand-control");
+const demandInput = element("city-demand-input");
+const demandSubmit = demandForm.querySelector("button");
+let currentRun;
+let editingDemand = false;
+let submittingDemand = false;
+
+demandInput.addEventListener("input", () => { editingDemand = true; });
+demandForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  if (!currentRun || submittingDemand) return;
+  const runId = currentRun;
+  submittingDemand = true;
+  demandSubmit.disabled = true;
+  const status = element("city-demand-status");
+  try {
+    await postOperation(`/api/demo/${encodeURIComponent(runId)}/demand`, { demand_mw: demandInput.valueAsNumber });
+    editingDemand = false;
+    status.textContent = "需求已更新。Agent 方案将在 AI Mission 中显示。";
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    submittingDemand = false;
+    demandSubmit.disabled = !currentRun;
+  }
+});
 
 function deviceCard(device) {
   const card = document.createElement("article");
@@ -19,7 +46,7 @@ function deviceCard(device) {
   meta.className = "device-meta";
   const phase = document.createElement("span");
   const fault = document.createElement("em");
-  fault.textContent = " · 撕裂模保护";
+  fault.textContent = " · 保护/暂停";
   meta.append(phase, fault);
   const net = document.createElement("div");
   net.className = "device-net";
@@ -53,21 +80,47 @@ function renderDevices(devices) {
   }
 }
 
+function renderStorage(storage, active) {
+  const balance = element("storage-soc");
+  balance.value = storage.soc;
+  balance.low = storage.low_soc_threshold;
+  element("storage-energy").textContent =
+    `${(storage.energy_mwh * 1000).toFixed(2)} / ${(storage.capacity_mwh * 1000).toFixed(2)} kWh`;
+  const { fusion_charge_mw: charge, recovery_mw: recovery, discharge_mw: discharge } = storage;
+  element("storage-flow").textContent = !active ? "待启动" :
+    discharge > 0 ? `向城市补供 ${power(discharge)}` :
+    charge + recovery > 0 ? `余电充入 ${power(charge)} · 模拟慢充 ${power(recovery)}` :
+    storage.soc === 1 ? "库存已满" : "待命";
+  const warning = element("storage-warning");
+  const message = active ? ({ low: "电力子 Agent · 库存不足", empty: "电力子 Agent · 库存耗尽" }[storage.status] ?? "") : "";
+  if (warning.textContent !== message) warning.textContent = message;
+}
+
 function render(data) {
   const active = Boolean(data.active);
+  const runId = active ? data.run_id : null;
+  if (runId !== currentRun) {
+    currentRun = runId;
+    editingDemand = false;
+  }
+  demandInput.disabled = !currentRun;
+  demandSubmit.disabled = !currentRun || submittingDemand;
+  if (!editingDemand) demandInput.value = active ? data.city.demand_mw : "";
   element("supply-state").textContent = active
     ? `全系统演示运行中 · ${Number(data.elapsed_seconds).toFixed(1)} 演示秒`
     : "待启动 · 显示数字孪生当前净出力";
   const point = data.virtual_grid_point;
   const city = data.city;
   diagram.toggleAttribute("data-flowing", active && point.supply_mw > 0);
-  element("supply-total").textContent = active ? power(point.supply_mw) : "—";
+  diagram.toggleAttribute("data-serving", active && city.served_mw > 0);
+  element("supply-total").textContent = active ? power(city.served_mw) : "—";
+  renderStorage(data.storage, active);
   element("city-demand-metric").textContent = active ? power(city.demand_mw) : "—";
   element("supply-gap").textContent = active ? power(city.shortfall_mw) : "—";
   element("supply-gap").classList.toggle("alert", active && city.shortfall_mw > 0.0005);
   const risk = active ? data.risk : null;
   const riskLabel = element("supply-risk");
-  riskLabel.textContent = active ? ({ protection: "保护降功率", warning: "撕裂模预警" }[risk.state] ?? "监测中") : "—";
+  riskLabel.textContent = active ? (risk.event ? risk.summary : "监测中") : "—";
   riskLabel.classList.toggle("alert", risk?.state === "protection");
   riskLabel.classList.toggle("warning", risk?.state === "warning");
 
@@ -81,12 +134,12 @@ function render(data) {
   const cityNode = element("city-demand").closest(".grid-node");
   cityNode.classList.toggle("shortfall", active && city.shortfall_mw > 0.0005);
   element("city-detail").textContent = active
-    ? `${modeLabel(city.demand_mode)} · 缺口 ${power(city.shortfall_mw)}`
+    ? `${modeLabel(city.demand_mode)} · 实供 ${power(city.served_mw)} · 缺口 ${power(city.shortfall_mw)}`
     : "演示未启动，等待首页设置需求";
   element("supply-note").textContent = active && risk.event
     ? `风险摘要：${risk.summary}`
     : active
-      ? "电网层直接汇总数字孪生上报的实时净出力，需求在首页设定后保持固定。"
+      ? "聚变净出力优先供应城市。余电充入库存，出力不足时由库存补供。"
       : "启动首页全系统演示后，供电图随装置工况和虚拟并网点出力实时更新。";
 }
 
@@ -99,6 +152,7 @@ async function refresh() {
     error.hidden = true;
   } catch (failure) {
     diagram.removeAttribute("data-flowing");
+    diagram.removeAttribute("data-serving");
     error.textContent = failure.message || "供电图数据暂不可用。";
     error.hidden = false;
   }

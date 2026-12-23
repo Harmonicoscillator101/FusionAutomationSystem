@@ -37,6 +37,7 @@ def monitor_device(frame, session):
     outputs = frame["outputs"]
     participation = frame.get("demo")
     affected = bool(participation and participation["fault"])
+    held = frame.get("held", False)
     in_demo = bool(session and session.active and participation and participation["run_id"] == session.id)
     incident = session.tearing_mode if in_demo else None
     warning = bool(incident and incident.device_id == prefix and incident.severity == "warning")
@@ -53,6 +54,12 @@ def monitor_device(frame, session):
     }
     if frame["pulse"]:
         electrical["pulse_gross_energy_mwh"] = frame["pulse"]["gross_energy_mwh"]
+    risks = [dict(item) for item in frame.get("risks", [])]
+    tearing = next((item for item in risks if item.get("risk_id") == "tearing_mode"), None)
+    if tearing and (warning or affected):
+        tearing["state"] = "protection" if affected else "warning"
+        tearing["event_id"] = incident.id if incident else None
+        tearing["evidence"] = ["全系统演示撕裂模事件"]
 
     def child(role, status, parameters):
         return {"id": f"{prefix}:{role}", "parent_id": parent_id, "role": role, "status": status,
@@ -65,8 +72,9 @@ def monitor_device(frame, session):
             "plasma_thermal_energy_mj": outputs["plasma_thermal_energy_mj"],
         }),
         child("electrical", "tracking", electrical),
-        child("safety", "protecting" if affected else "monitoring", {
-            "restart_locked": affected, "fault": "tearing_mode" if affected else None,
+        child("safety", "protecting" if affected or held else "monitoring", {
+            "restart_locked": affected or held, "fault": "tearing_mode" if affected else None,
+            "risk_summary": frame.get("risk_summary", {}),
         }),
     ]
     return {
@@ -74,7 +82,7 @@ def monitor_device(frame, session):
         "phase": phase, "run_id": participation["run_id"] if participation else None,
         "plasma": {
             "id": parent_id, "role": "plasma",
-            "status": "protecting" if affected else "warning" if warning else "monitoring",
+            "status": "protecting" if affected or held else "warning" if warning or frame["risk_summary"]["state"] == "warning" else "monitoring",
             "parameters": {
                 "fuel": actual["fuel"], "electron_density_1e19_m3": actual["ne"],
                 "fusion_mw": outputs["fusion_mw"], "neutron_mw": outputs["neutron_mw"],
@@ -86,6 +94,8 @@ def monitor_device(frame, session):
             and (incident is None or warning)
         ),
         "tearing_warning": warning,
+        "risks": risks,
+        "risk_summary": frame.get("risk_summary", {}),
     }
 
 
@@ -99,6 +109,8 @@ def list_device_agents():
             "run_id": session.id if session else None,
             "active": bool(session and session.active),
             "scenario": session.scenario if session and session.active else None,
+            "decision_mode": session.decision_mode if session and session.active else None,
+            "decision_fallback": session.ai_auto_fallback if session and session.active else None,
             "ai_takeover": bool(session and session.active and session.ai_takeover),
             "protection_used": bool(session and session.active and session.fault_at is not None),
             "devices": [monitor_device(frame, session) for frame in telemetry_frames(now, sampled_at)],

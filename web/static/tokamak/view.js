@@ -4,6 +4,7 @@ import { drawAxisymmetricOrbit } from "./orbit.js";
 import { mountPulse } from "./pulse.js";
 import { createStellaratorView } from "../stellarator/view.js";
 import { createFrcView } from "../frc/view.js";
+import { mountOperations } from "./device-operations.js";
 
 const element = id => document.getElementById(id);
 const orbit = document.getElementById("orbit");
@@ -25,6 +26,7 @@ function formatPower(mw) {
 
 const formatInput = value => Number(value.toFixed(2)).toString();
 const inputUnits = { te: "keV", ti: "keV", ne: "× 10¹⁹ m⁻³" };
+const riskLabels = { normal: "正常", watch: "关注", warning: "预警", protection: "保护", unknown: "未知" };
 
 function updateParameters(data, model, settings, outputs, pulse) {
   const selected = settings.fuel;
@@ -62,6 +64,35 @@ function updateParameters(data, model, settings, outputs, pulse) {
     row.insertCell().textContent = value;
     row.insertCell().textContent = source;
     return row;
+  }));
+}
+
+function updateRisks(state) {
+  const panel = element("risk-panel");
+  panel.hidden = false;
+  const summary = state.risk_summary || {};
+  element("risk-summary").textContent = `${riskLabels[summary.state] || "监测中"} · ${summary.active_count || 0}/${summary.risk_count || 0} 项关注`;
+  element("risk-list").replaceChildren(...(state.risks || []).map(risk => {
+    const card = document.createElement("article");
+    card.className = `risk-card risk-card--${risk.state}`;
+    const heading = document.createElement("div");
+    heading.className = "risk-card-heading";
+    const title = document.createElement("strong");
+    title.textContent = risk.label;
+    const badge = document.createElement("span");
+    badge.className = "risk-badge";
+    badge.textContent = riskLabels[risk.state] || risk.state;
+    heading.append(title, badge);
+    const value = document.createElement("p");
+    value.className = "risk-value";
+    value.textContent = risk.value == null ? "暂无信号" : `${Number(risk.value).toFixed(3)} ${risk.unit}`;
+    const threshold = document.createElement("p");
+    threshold.className = "risk-threshold";
+    threshold.textContent = `关注 ${risk.threshold.watch} · 预警 ${risk.threshold.warning} · 保护 ${risk.threshold.protection}`;
+    const evidence = document.createElement("small");
+    evidence.textContent = risk.evidence?.join(" · ") || "等待有效信号";
+    card.append(heading, value, threshold, evidence);
+    return card;
   }));
 }
 
@@ -122,11 +153,12 @@ export function mountDevice(data, initial, controls) {
   element("setpoint-note").hidden = !initial.pulse;
   if (initial.pulse) element("fuel-title").textContent = "设定燃料";
   const renderPulse = initial.pulse ? mountPulse(controls.command) : null;
+  const renderOperations = mountOperations(initial);
 
   const slice = { horizontal: false, angle: model.angle, height: 0, layer: "te" };
   let settings = initial.inputs;
   let pulse = initial.pulse;
-  let actual = pulse?.actual_inputs ?? settings;
+  let actual = initial.actual_inputs ?? settings;
   const layerSelect = element("layer");
   let preferredLayer = layerSelect.value;
   let queued = false;
@@ -201,10 +233,10 @@ export function mountDevice(data, initial, controls) {
     const demoLink = element("system-demo-device");
     demoLink.hidden = !state.demo;
     if (state.demo) {
-      element("system-demo-device-state").textContent = state.demo.fault ? "全系统演示 · 撕裂模保护已触发，锁定再次点火。"
-        : state.demo.cycle ? `全系统演示 · 自动运行第 ${state.demo.cycle} 次脉冲。` : "全系统演示 · 稳态运行。";
+      element("system-demo-device-state").textContent = state.held || state.demo.fault ? "全系统演示 · 装置已进入保护或暂停。"
+        : state.demo.cycle ? `全系统演示 · 第 ${state.demo.cycle} 次脉冲。` : "全系统演示 · 稳态运行。";
     }
-    const nextActual = state.pulse?.actual_inputs ?? settings;
+    const nextActual = state.actual_inputs ?? settings;
     const redraw = !previouslyRendered || Object.keys(nextActual).some(key => actual[key] !== nextActual[key]);
     pulse = state.pulse;
     actual = nextActual;
@@ -217,6 +249,8 @@ export function mountDevice(data, initial, controls) {
     }
     element("state-version").textContent = `${state.pulse ? "状态版本" : "参数版本"} ${state.revision}`;
     updateParameters(data, model, settings, state.outputs, state.pulse);
+    updateRisks(state);
+    renderOperations(state);
     renderPulse?.(state);
     if (redraw) updateSlice();
     else updateProfileReadout();

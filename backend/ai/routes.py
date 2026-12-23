@@ -42,6 +42,11 @@ def read_status():
 @router.post("/analyze")
 def analyze(request: AnalyzeRequest | None = None):
     settings = request or AnalyzeRequest()
+    with digital_twin.state_lock:
+        session = demo.run
+        review_run_id = session.id if session and session.active and session.scenario == "device_monitoring" else None
+    if review_run_id and settings.apply:
+        return demo.request_review_analysis(settings.run_id or review_run_id, settings.device_id or demo.FAULT_DEVICE)
     try:
         return run_analysis(
             target_device_id=settings.device_id,
@@ -108,7 +113,8 @@ def set_takeover(request: TakeoverRequest):
             message = "人工接管：系统管理 Agent 停止执行处置，仅提供分析建议。"
         else:
             session.ai_auto_disabled = False
-            if config.live and config.auto_enabled and session.scenario == "auto_tearing_mode":
+            if config.live and config.auto_enabled and session.allows_live_decision:
+                session.ai_auto_fallback = None
                 session.ai_auto_defer = True
                 session.ai_auto_deadline = now + max(
                     config.timeout_seconds + config.auto_interval_seconds + 10.0,

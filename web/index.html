@@ -52,6 +52,7 @@
     </div>
   </header>
   <main class="home-shell">
+    <p id="decision-notice" class="decision-notice" role="status" hidden><a href="/mission#mission-decisions"></a></p>
     <div class="module-title home-title">
       <div>
         <h1>Fusion Automation System</h1>
@@ -70,21 +71,13 @@
         </div>
       </div>
       <p class="demo-error" id="demo-error" role="status" hidden></p>
-      <div class="demand-settings" aria-label="设置城市用电需求">
-        <label for="demo-scenario">演示场景<select id="demo-scenario" disabled>
-          <option value="manual">手动触发</option>
-          <option value="auto_tearing_mode">撕裂模逐步加重（Mock）</option>
+      <div class="demand-settings" aria-label="演示运行设置">
+        <label for="home-ai-select">Agent 模式<select id="home-ai-select" disabled>
+          <option value="mock">Mock</option>
+          <option value="live">真实 AI（DeepSeek）</option>
         </select></label>
-        <label for="demand-mode">需求设置<select id="demand-mode" disabled>
-          <option value="preset">使用预设</option>
-          <option value="manual">手动输入</option>
-        </select></label>
-        <label id="demand-input-label" for="demand-input" hidden>用电需求（MW）
-          <input id="demand-input" type="number" min="0" max="1000" step="any" inputmode="decimal" required>
-        </label>
-        <button id="demo-apply-demand" type="button" hidden disabled>更新需求</button>
-        <p id="demand-hint" class="demo-note">预设取演示启动时预计总净出力的 95%。</p>
-        <p id="home-ai-mode" class="demo-note" role="status" data-ai-state="default">Mock 模式：未配置真实模型</p>
+        <p id="home-ai-mode" class="demo-note" role="status" data-ai-state="default">正在读取 AI 模式</p>
+        <p class="demo-note"><a href="/network#demand-control">修改城市用电需求</a></p>
       </div>
       <dl class="demo-metrics">
         <div><dt>总净出力</dt><dd id="demo-generation">—</dd></div>
@@ -103,7 +96,7 @@
     <section class="demo">
       <table class="energy-overview">
         <caption>能源概览</caption>
-        <thead><tr><th scope="col">数字孪生装置</th><th scope="col">类型</th><th scope="col">运行阶段</th><th scope="col">实时净出力</th></tr></thead>
+        <thead><tr><th scope="col">数字孪生装置</th><th scope="col">类型</th><th scope="col">运行阶段</th><th scope="col">风险</th><th scope="col">实时净出力</th></tr></thead>
         <tbody id="overview-devices"></tbody>
       </table>
     </section>

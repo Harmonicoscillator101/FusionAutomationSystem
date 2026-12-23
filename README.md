@@ -4,6 +4,8 @@ FAS 是一个面向演示的聚变装置数字孪生系统。当前演示范围�
 
 首页负责启动和结束全系统演示，设置城市用电需求，显示总净出力、城市需求、供电缺口和装置风险。AI Mission 负责装置层 Agent。能源网络页面展示“装置 → 虚拟并网点 → 城市负荷”的供电关系。
 
+装置遥测现在包含统一的 `risks` 和 `risk_summary` 字段。风险覆盖撕裂模、密度极限、等离子体压力、热负荷、磁体失超裕度、真空异常，以及托卡马克垂直位移、仿星器磁岛误差和 FRC 平移倾斜/约束性能。当前阈值标记为演示阈值，Agent 通过已有的遥测和 Agent 树工具读取风险值、阈值、状态与证据。
+
 AI Mission 现在既支持默认的 Mock 确定性规则，也支持把 DeepSeek（本项目的系统管理 Agent）接入为真实模型：模型观察遥测、调用白名单工具、给出 `observe / warn / protect` 决策，再由确定性策略层复核并执行既有撕裂模接口。当前只接入 DeepSeek；OpenAI/ChatGPT 未接入。
 
 ## 本地启动
@@ -65,13 +67,15 @@ python -m venv .venv
 
 ## 演示流程
 
-启动首页的全系统演示后，托卡马克循环运行有限脉冲，仿星器和场反位形保持稳态示例工况。城市需求可以手动输入，也可以使用预设。预设取启动时按装置设定估算的总净出力的 95%，需求在下次主动更新前保持不变。
+在总览选择 Mock 或真实 DeepSeek 后启动全系统演示。托卡马克循环运行有限脉冲，仿星器保持稳态，FRC 默认按形成、压缩、短时维持、衰减循环运行，可在装置详情切换为稳态。FRC 的 1 演示秒对应 10 仿真毫秒。电网页可在演示运行中修改城市用电需求，初始需求取启动时预计净出力的 95%。
 
-每次采样先更新数字孪生，再汇总装置的 `outputs.net_electric_mwe`。因此功率、需求和缺口使用同一套数据。演示未启动或已结束时，首页和能源网络页面的总功率、需求、缺口和风险均显示横杠。
+每次采样先更新数字孪生，再汇总装置的 `outputs.net_electric_mwe`。当发电不足时，电力子 Agent 按缺口和库存约束补供城市，页面显示补供后的实际缺口。有余电时优先用余电充库。聚变出力已满足城市需求时，演示还假设有一路独立电源以 0.2 MW 慢充，计入库存恢复功率。充放电按演示秒积分为电量。
 
-AI Mission 中每台装置由等离子体 Agent 统筹磁体、热、电力和安全子 Agent。首页默认选择「手动触发」。托卡马克进入平顶后，可在 AI Mission 触发轻度或严重撕裂模。轻度异常上报后观察 5 演示秒，期间保持工况，也可以升级为严重异常。严重异常触发保护降功率并锁定后续脉冲。每轮可触发一次保护，其他装置继续运行。
+每轮库存容量为 6 kWh，初始为 60%，充电和放电功率上限均为 2 MW。这些参数用于在一轮演示中观察库存变化。降至 20% 或耗尽时，电力子 Agent 写入告警，恢复后记录解除。能源网络显示库存变化，AI Mission 可回放补供和告警事件。演示未启动或已结束时，首页和能源网络页面的总功率、需求、缺口和风险均显示横杠。
 
-首页选择「撕裂模逐步加重（Mock）」时，托卡马克 01 平顶后的归一化演示信号在 6 秒内从 0 升至 1。信号达到 0.35 时自动上报预警，达到 0.70 并持续至少 1 演示秒后自动保护。阈值用于演示流程。AI Mission 回放会标记事件由操作员触发或由 Agent 自动检测。
+装置详情的「工况与异常注入」提供该装置适用的模拟信号。FRC 倾斜失稳可在压缩或短时维持阶段注入，每发可注入一次。轻度信号产生待审方案。严重信号由本地规则先启动保护，FRC 提前衰减并暂停下一发，库存按实时缺口与可用容量补供。AI Mission 用同一事件 ID 回放信号、处置、出力变化和人工决策。
+
+装置异常和城市需求变动都会自动进入 AI Mission 的「待人工决策」。操作员可批准建议、选择其他动作或驳回。总览、装置页和电网页会提示待处理事项。真实模型不可用时，审批卡标明 Mock 回退。旧撕裂模场景仍可通过兼容 API 运行。
 
 演示期间新增或删除自建装置后，首页、AI Mission 和能源网络会随采样更新目录与净出力汇总。城市需求仍使用首页已设定的值。打开自建装置的详情页可删除该装置，预置装置用于基础演示。
 
@@ -96,7 +100,7 @@ FAS_AI_API_KEY=<DeepSeek API key>
 - Coordinator 可调用白名单工具（只读遥测、Agent 树、城市供电，以及只登记提案的 `propose_protection`、`trigger_tearing_*`、`record_agent_event`）；
 - Coordinator 输出 `observe | warn | protect`；确定性策略层在数字孪生锁内复核装置类型、平顶阶段、已有事件、本轮是否已保护、人工接管和置信度，然后才触发既有撕裂模接口；
 - 同一 `event_id` 可在 `/api/demo`、`/api/demo/supply`、`/api/device-agents` 和 AI Mission 回放中追踪；分析记录写入 `.fas-ai-audit.jsonl`（已忽略，不写密钥）；
-- 自动场景 `auto_tearing_mode` 在 live 模式下由后台 Supervisor 调用真实 Agent：Mock 信号 >= 0.35 预警、>= 0.70 且持续 1 演示秒保护；`FAS_AI_POLICY_GUARD=true` 时策略安全网会限制提前动作，模型不可用时立即回到 Mock 阈值并完成演示；
+- `auto_tearing_mode` 可通过 `decision_mode` 选择 `mock` 或 `live`，省略时沿用全局 AI 模式。`FAS_AI_POLICY_GUARD=true` 时策略安全网会复核自动预警和保护的阈值；
 - 人工接管（`POST /api/ai/takeover`）后 Agent 仅分析建议、不执行处置；自动场景的人工接管会同时交回确定性 Mock 规则，避免演示卡住。
 
 AI Mission 页面显示当前模式、模型、回退原因、最近分析（decision/confidence/reason/子 Agent 证据/工具调用/策略结果）和最近审计。“系统管理 Agent”控制台里有：
@@ -104,27 +108,28 @@ AI Mission 页面显示当前模式、模型、回退原因、最近分析（dec
 - **启动真实 AI 模式 / 切回 Mock 模式**：在网页内运行时切换当前进程的 AI 模式；切换为 live 需要后端已配置可用的 `FAS_AI_API_KEY`，否则会提示回退原因并保持/恢复 Mock。该切换只在当前服务进程内生效，重启服务后仍以 `.env` 为准。
 - **运行 Agent 分析**：在手动场景随时触发一次真实/模拟分析；活动演示中还可以“人工接管”。
 
-首页的自动场景标签在 live 模式下显示 DeepSeek Agent。
-
 ## 当前接口
 
 | 请求 | 用途 |
 | --- | --- |
 | `GET /api/demo` | 读取当前全系统演示状态 |
-| `POST /api/demo/start` | 启动演示，可提交 `{"demand_mw": 6.2, "scenario": "auto_tearing_mode"}`。默认场景为 `manual` |
+| `POST /api/demo/start` | 启动演示，可提交 `{"demand_mw": 6.2, "scenario": "auto_tearing_mode", "decision_mode": "live"}`。默认场景为 `manual` |
 | `GET /api/demo/supply` | 读取单城市供电图数据 |
+| `GET /api/demo/storage` | 读取库存容量、电量、比例、充放电功率和告警状态 |
 | `POST /api/demo/{run_id}/demand` | 修改当前城市需求，空对象恢复预设 |
 | `POST /api/demo/{run_id}/tearing-mode` | 手动注入撕裂模，查询参数 `severity` 可取 `warning` 或 `protection`，默认保护 |
 | `POST /api/demo/{run_id}/stop` | 结束演示并清理装置状态 |
 | `GET /api/device-agents` | 读取全部装置 Agent 和演示事件 |
 | `GET /api/digital-twin/telemetry` | 读取全部数字孪生装置的同一时点遥测 |
+| `GET /api/digital-twin/risk-definitions` | 读取全部风险定义和演示阈值，可用 `device_type` 过滤 |
+| `GET /api/digital-twin/devices/{id}/risks` | 读取单台装置当前风险、风险摘要和阈值 |
 | `GET /api/ai/status` | 读取当前 AI 模式、模型、回退原因、人工接管状态与最近分析 |
 | `POST /api/ai/analyze` | 运行一次真实 Agent 分析，可提交 `{"run_id": "...", "device_id": "tokamak-01", "apply": true}` |
 | `GET /api/ai/runs` | 读取最近 Agent 分析审计记录，可带 `?limit=20` |
 | `POST /api/ai/takeover` | 人工接管或恢复 Agent 处置，提交 `{"run_id": "...", "active": true}` |
 | `POST /api/ai/mode` | 在网页内切换运行时 AI 模式，提交 `{"mode": "mock"}` 或 `{"mode": "live"}`；重启后以 `.env` 为准 |
 
-`GET /api/demo/supply` 返回 `devices`、`virtual_grid_point`、`city` 和 `risk`。`devices[].net_mwe` 是装置实时净出力，`virtual_grid_point.supply_mw` 是城市可用供电功率，`city.shortfall_mw` 是供电缺口。
+`GET /api/demo/supply` 还返回 `storage`，Agent 可通过 `read_city_supply` 读取同一份供电快照。`virtual_grid_point.supply_mw` 是装置净出力汇总，`city.served_mw` 是城市实际获供。`city.generation_deficit_mw` 为补供前的缺口，`city.shortfall_mw` 为补供后的剩余缺口。库存使用 MWh 记录电量，使用 MW 记录余电充入（`fusion_charge_mw`）、模拟慢充（`recovery_mw`）和放电（`discharge_mw`）。
 
 ## 装置接口
 

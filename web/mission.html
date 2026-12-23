@@ -55,6 +55,11 @@
           <p id="live-status">正在读取装置数据</p>
           <a id="live-twin" class="button" hidden>查看数字孪生</a>
         </div>
+        <section id="mission-decisions" class="panel decisions" aria-labelledby="decisions-title">
+          <div class="panel-heading"><h2 id="decisions-title">待人工决策</h2><span id="decision-count" class="event-count"></span></div>
+          <p id="decision-status" class="ai-note" role="status"></p>
+          <div id="decision-list"></div>
+        </section>
         <section id="ai-console" class="panel ai-console" aria-labelledby="ai-console-title" data-mode="loading">
           <div class="ai-console-heading">
             <div>
@@ -118,11 +123,15 @@
                     <option value="warning">轻度异常</option>
                     <option value="protection">严重异常</option>
                   </select></label>
-                  <button id="live-fault" class="button fault" type="button" disabled>触发事件</button>
+                  <button id="live-fault" class="button fault" type="button" disabled>触发撕裂模</button>
                 </div>
               </div>
               <dl id="plasma-parameters" class="parameters"></dl>
               <p id="fault-hint" hidden></p>
+            </section>
+            <section class="panel mission-risks" aria-labelledby="mission-risks-title">
+              <div class="panel-heading"><div><h2 id="mission-risks-title">风险监测</h2><p>装置风险与阈值由数字孪生统一计算，Agent 读取同一采样。</p></div><span id="mission-risk-summary" class="event-count"></span></div>
+              <div id="mission-risks" class="mission-risk-grid"></div>
             </section>
             <section class="agent-tree" aria-labelledby="children-title">
               <h2 id="children-title">子 Agent 监控</h2>
@@ -173,9 +182,9 @@
             <h2>演示顺序</h2>
             <ol>
               <li>在<a href="/#system-demo">首页</a>选择预设或手动用电需求，并启动演示。</li>
-              <li>在实时协作中选择一台托卡马克，查看等离子体和四个子 Agent 的参数。</li>
+            <li>从数字孪生详情选择装置与异常信号。FRC 在压缩和短时维持阶段可注入倾斜失稳。</li>
               <li>在“系统管理 Agent”控制台运行分析，查看决策、置信度、子 Agent 证据、工具调用和策略层结果；活动演示中可人工接管，接管后 Agent 仅分析建议，不执行处置。</li>
-              <li>手动场景在平顶期可触发轻度或严重事件。自动场景由 Agent 检测托卡马克 01 的 Mock 信号；真实模型不可用时自动回退到确定性 Mock，并在模式下和事件中标注回退原因。打开决策回放查看事件来源和处置。</li>
+            <li>在电网页更新城市需求，或在装置详情注入异常。AI Mission 会收到待审方案。严重异常先由本地规则保护并调配库存，再交给操作员复核。</li>
             </ol>
           </section>
           <section class="panel">

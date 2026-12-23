@@ -25,11 +25,17 @@
     </div>
   </header>
   <main class="supply-shell">
+    <p id="decision-notice" class="decision-notice" role="status" hidden><a href="/mission#mission-decisions"></a></p>
     <div class="module-title">
       <div><h1>能源网络</h1><p id="supply-state">正在连接演示服务</p></div>
     </div>
     <section class="supply-metrics" aria-label="供电概览">
-      <div><span>虚拟并网点可用供电</span><strong id="supply-total">—</strong></div>
+      <form id="demand-control" class="city-demand-form">
+        <label>城市用电需求（MW） <input id="city-demand-input" type="number" min="0" max="1000" step="any" required disabled></label>
+        <button type="submit" disabled>更新需求</button>
+        <p id="city-demand-status" role="status"></p>
+      </form>
+      <div><span>城市实际获供</span><strong id="supply-total">—</strong></div>
       <div><span>城市用电需求</span><strong id="city-demand-metric">—</strong></div>
       <div><span>供电缺口</span><strong id="supply-gap">—</strong></div>
       <div><span>装置风险</span><strong id="supply-risk">—</strong></div>
@@ -49,6 +55,13 @@
             <h3 id="vpp-name">虚拟并网点</h3>
             <strong id="vpp-supply">—</strong>
             <span id="vpp-detail">等待装置采样</span>
+          </article>
+          <article class="grid-node storage" aria-labelledby="storage-title">
+            <h3 id="storage-title">电力库存</h3>
+            <strong id="storage-energy">—</strong>
+            <meter id="storage-soc" aria-label="电力库存比例" min="0" max="1" low="0.2" optimum="1" value="0"></meter>
+            <span id="storage-flow">等待库存数据</span>
+            <span id="storage-warning" role="status"></span>
           </article>
         </div>
         <div class="flow-link to-city" aria-hidden="true"><span id="flow-to-city">城市可用供电</span><i></i></div>

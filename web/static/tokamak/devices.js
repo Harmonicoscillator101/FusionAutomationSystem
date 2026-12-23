@@ -52,7 +52,8 @@ function connectState(endpoint, initial, render) {
             showStatus("");
           }
           if (incoming.revision !== latest.revision || incoming.updated_at !== latest.updated_at ||
-              incoming.pulse?.elapsed_seconds !== latest.pulse?.elapsed_seconds) {
+              incoming.pulse?.elapsed_seconds !== latest.pulse?.elapsed_seconds ||
+              incoming.frc_pulse?.elapsed_ms !== latest.frc_pulse?.elapsed_ms) {
             latest = incoming;
             render(latest);
           }
@@ -68,7 +69,7 @@ function connectState(endpoint, initial, render) {
         showStatus("暂时无法同步装置状态，正在重试。");
       }
     } finally {
-      const evolving = ["ramp_up", "flat_top", "ramp_down"].includes(latest.pulse?.phase);
+      const evolving = latest.frc_pulse || ["ramp_up", "flat_top", "ramp_down"].includes(latest.pulse?.phase);
       window.setTimeout(poll, evolving ? 500 : 1000);
     }
   }

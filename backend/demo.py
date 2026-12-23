@@ -14,6 +14,10 @@ from .digital_twin import (
     current_state, device_metadata, state_lock, telemetry_device, utc_timestamp,
 )
 from .plasma import calculate_outputs, equilibrium_volumes
+from .power_storage import PowerStorage
+from . import operations
+from .frc_pulse import FrcPulse
+from .risks import evaluate_risks, summarize
 from .tokamak_pulse import RAMP_UP_SECONDS, TokamakPulse
 
 
@@ -31,6 +35,7 @@ MOCK_WARNING_THRESHOLD = 0.35
 MOCK_PROTECTION_THRESHOLD = 0.70
 MOCK_PROTECTION_DWELL_SECONDS = 1
 TearingSeverity = Literal["warning", "protection"]
+DecisionMode = Literal["mock", "live"]
 
 
 class DemandSettings(BaseModel):
@@ -40,7 +45,8 @@ class DemandSettings(BaseModel):
 
 
 class DemoStartSettings(DemandSettings):
-    scenario: Literal["manual", "auto_tearing_mode"] = "manual"
+    scenario: Literal["manual", "auto_tearing_mode", "device_monitoring"] = "manual"
+    decision_mode: DecisionMode | None = None
 
 
 @dataclass
@@ -62,7 +68,7 @@ class DemoRun:
     active: bool = True
     fault_at: float | None = None
     fault_output_logged: bool = False
-    scenario: Literal["manual", "auto_tearing_mode"] = "manual"
+    scenario: Literal["manual", "auto_tearing_mode", "device_monitoring"] = "manual"
     tearing_mode: TearingModeEvent | None = None
     mock_signal: float = 0.0
     mock_threshold_since: float | None = None
@@ -76,10 +82,23 @@ class DemoRun:
     events: list[dict] = field(default_factory=list)
     history: deque[tuple[float, float, float]] = field(default_factory=lambda: deque(maxlen=200))
     latest: dict = field(default_factory=dict)
+    storage: PowerStorage = field(default_factory=PowerStorage)
+    decision_mode: DecisionMode | None = None
+    ai_auto_fallback: str | None = None
+    reviews: dict[str, dict] = field(default_factory=dict)
+    demand_revision: int = 0
+    pulse_events: dict[str, str] = field(default_factory=dict)
+    pulse_samples: dict[str, float] = field(default_factory=dict)
+    resume_devices: set[str] = field(default_factory=set)
+
+    @property
+    def allows_live_decision(self) -> bool:
+        return self.scenario == "auto_tearing_mode" and self.decision_mode != "mock"
 
     def log(
         self, now: float, actor: str, event: str, frame: dict | None = None,
-        incident: TearingModeEvent | None = None, ai: dict | None = None,
+        incident: TearingModeEvent | None = None, ai: dict | None = None, storage: dict | None = None,
+        operation: dict | None = None,
     ):
         self.events.append({
             "time_seconds": now - self.started, "actor": actor, "event": event,
@@ -92,9 +111,12 @@ class DemoRun:
                 "actual_inputs": frame["actual_inputs"],
                 "gross_electric_mwe": frame["outputs"]["gross_electric_mwe"],
                 "net_electric_mwe": frame["outputs"]["net_electric_mwe"],
-                "restart_locked": frame.get("demo", {}).get("fault", False),
+                "restart_locked": frame.get("held", False) or frame.get("demo", {}).get("fault", False),
+                "frc_pulse": frame.get("frc_pulse"),
             } if frame else None,
             **({"ai": ai} if ai else {}),
+            **({"storage": storage} if storage else {}),
+            **({"operation": operation, "event_id": operation["event_id"]} if operation else {}),
         })
 
 
@@ -127,16 +149,22 @@ def demand_value(settings: DemandSettings | None, devices):
     return preset_demand(devices), "preset"
 
 
+def storage_snapshot(session: DemoRun | None) -> dict:
+    return (session.storage if session else PowerStorage()).snapshot()
+
+
 def standby_summary():
     return {
         "run_id": run.id if run else None, "active": False,
         "devices": [device_metadata(device_id) for device_id in DEVICES],
         "preset_demand_mw": preset_demand(attached_devices()),
+        "storage": storage_snapshot(run),
     }
 
 
 def start_cycle(state: DeviceState, at: float):
     state.pulse = TokamakPulse.start(at, state.inputs)
+    state.injected_risk = None
     state.demo_cycle += 1
     state.record_change()
 
@@ -145,12 +173,19 @@ def connect_device(session: DemoRun, device, state: DeviceState, now: float):
     state.demo_run_id = session.id
     state.demo_cycle = 0
     state.demo_fault = False
+    state.held = False
+    state.injected_risk = None
     if device["type"] == "tokamak":
         if state.pulse and state.pulse.elapsed(now) < state.pulse.duration:
             state.demo_cycle = 1
             state.record_change()
         else:
             start_cycle(state, now)
+    elif device["type"] == "frc" and session.scenario == "device_monitoring":
+        state.frc_mode = "pulse"
+        state.frc_pulse = FrcPulse(now, state.inputs)
+        state.demo_cycle = 1
+        state.record_change()
     else:
         state.record_change()
 
@@ -203,6 +238,8 @@ def observe_mock_signal(session: DemoRun, device, state: DeviceState, now: float
         # The live worker did not refresh its lease in time; let the
         # deterministic Mock thresholds take over again.
         session.ai_auto_defer = False
+        session.ai_auto_fallback = "真实 Agent 响应超时，已使用确定性回退。"
+        session.ai_auto_disabled = True
     if session.mock_signal >= MOCK_WARNING_THRESHOLD and session.tearing_mode is None and not deferred:
         start_tearing_warning(session, frame, now, "agent")
     if session.mock_signal < MOCK_PROTECTION_THRESHOLD:
@@ -228,12 +265,27 @@ def collect(session: DemoRun, now: float, observe_mock: bool = True):
         if joined:
             connect_device(session, device, state, now)
         pulse = state.pulse
-        if pulse and not state.demo_fault and now >= pulse.started + pulse.duration:
+        if device["id"] in session.resume_devices:
+            frc_ready = not state.frc_pulse or state.frc_pulse.phase(state.frc_pulse.elapsed_ms(now)) == "complete"
+            tokamak_ready = not pulse or pulse.elapsed(now) >= pulse.duration
+            if frc_ready and tokamak_ready:
+                state.held = False
+                state.injected_risk = None
+                session.resume_devices.discard(device["id"])
+                state.record_change()
+        if pulse and not state.demo_fault and not state.held and now >= pulse.started + pulse.duration:
             # Keep cycle times on the simulation clock even if a browser is closed.
             cycles = max(1, int((now - pulse.started) // pulse.duration))
             state.demo_cycle += cycles - 1
             start_cycle(state, pulse.started + cycles * pulse.duration)
         frame = telemetry_device(device, state, now, sampled_at)
+        operations.track_pulse_event(session, device, frame, now)
+        if state.frc_mode == "pulse" and not state.held and operations.frc_can_restart(state, now):
+            state.frc_pulse = FrcPulse(now, state.inputs)
+            state.demo_cycle += 1
+            state.injected_risk = None
+            state.record_change()
+            frame = telemetry_device(device, state, now, sampled_at)
         if joined:
             session.log(now, "系统", f"{device['name']} 已加入演示，开始采集装置工况。", frame)
         if (
@@ -252,29 +304,74 @@ def collect(session: DemoRun, now: float, observe_mock: bool = True):
         if state.demo_fault and not session.fault_output_logged and frame["phase"] in ("cooldown", "protected"):
             session.fault_output_logged = True
             session.log(now, "电力子 Agent", "装置毛电功率已降到零，保护锁定继续生效。", frame, incident)
+        tearing_signal = session.mock_signal if session.scenario == "auto_tearing_mode" and device["id"] == FAULT_DEVICE else None
+        if tearing_signal is not None:
+            frame["risks"] = evaluate_risks(frame, tearing_signal)
+        if session.tearing_mode and incident and incident.device_id == device["id"]:
+            tearing = next((item for item in frame["risks"] if item["risk_id"] == "tearing_mode"), None)
+            if tearing:
+                tearing["state"] = "warning" if incident.severity == "warning" else "protection"
+                tearing["event_id"] = incident.id
+                tearing["evidence"] = [f"事件来源={incident.source}", f"事件等级={incident.severity}"]
+        frame["risk_summary"] = summarize(frame["risks"])
         readings.append({
-            "id": device["id"], "name": device["name"], "type_label": device["type_label"],
+            "id": device["id"], "name": device["name"], "type": device["type"], "type_label": device["type_label"],
             "phase": frame["phase"], "sampled_at": frame["sampled_at"],
-            "cycle": state.demo_cycle, "fault": state.demo_fault,
+            "cycle": state.demo_cycle, "fault": state.demo_fault or state.held,
+            "instability": state.injected_risk,
             "condition": frame["actual_inputs"],
             "gross_mwe": frame["outputs"]["gross_electric_mwe"],
             "aux_mwe": frame["outputs"]["auxiliary_mw"],
             "net_mwe": frame["outputs"]["net_electric_mwe"],
+            "risks": frame["risks"],
+            "risk_summary": frame["risk_summary"],
         })
     return readings
+
+
+def city_balance(generation: float, demand: float, discharge: float) -> dict:
+    served = min(demand, max(0.0, generation + discharge))
+    return {
+        "generation_deficit_mw": round(max(0.0, demand - generation), 3),
+        "served_mw": round(served, 3),
+        "shortfall_mw": round(demand - served, 3),
+    }
+
+
+def update_storage(session: DemoRun, now: float, net: float, demand: float) -> dict:
+    storage = session.storage
+    previous_status = storage.status
+    was_discharging = storage.power["discharge_mw"] > 0
+    if session.active:
+        storage.settle(now - session.sampled_at)
+    storage.power = storage.dispatch(net, demand, TICK_SECONDS, session.active)
+    snapshot = storage.snapshot()
+    if not session.active:
+        return snapshot
+
+    if not was_discharging and storage.power["discharge_mw"] > 0:
+        session.log(now, "电力子 Agent", f"调度电力库存补供城市，放电功率 {snapshot['discharge_mw']:.3f} MW。",
+                    storage=snapshot)
+    if storage.status != previous_status:
+        message = {
+            "low": f"电力库存不足，剩余 {snapshot['soc']:.1%}，城市备用供电时间缩短。",
+            "empty": "电力库存已耗尽，停止库存补供，未满足的需求计入城市供电缺口。",
+            "normal": f"电力库存已恢复至 {snapshot['soc']:.1%}，解除低库存告警。",
+        }[storage.status]
+        session.log(now, "电力子 Agent", message, storage=snapshot)
+    return snapshot
 
 
 def frame_at(session: DemoRun, now: float, readings=None, observe_mock: bool = True):
     if readings is None:
         readings = collect(session, now, observe_mock=observe_mock) if session.active else []
-    if session.active:
-        session.sampled_at = now
-
     demand = session.demand_mw if session.active else 0.0
     gross = round(sum(device["gross_mwe"] for device in readings), 3)
     # 电网层只汇总数字孪生实时上报的净出力，不再依赖旧的六站能源 runtime。
     net = round(sum(device["net_mwe"] for device in readings), 3)
-    gap = round(max(0.0, demand - net), 3)
+    storage = update_storage(session, now, net, demand)
+    if session.active:
+        session.sampled_at = max(session.sampled_at, now)
     elapsed = session.sampled_at - session.started
     if session.active:
         if session.history and session.history[-1][0] == elapsed:
@@ -293,6 +390,7 @@ def frame_at(session: DemoRun, now: float, readings=None, observe_mock: bool = T
             "event": None,
             "summary": "持续监测装置工况",
             "fault_time_seconds": session.fault_at - session.started if session.fault_at is not None else None,
+            "risks": [item for reading in readings for item in reading.get("risks", [])],
         }
         if fault_device:
             label = "撕裂模预警，保持当前工况" if incident.severity == "warning" else "撕裂模保护降功率"
@@ -301,6 +399,21 @@ def frame_at(session: DemoRun, now: float, readings=None, observe_mock: bool = T
                 event="tearing_mode", event_id=incident.id, source=incident.source,
                 summary=f"{fault_device['name']} · {label}",
             )
+        summaries = [reading.get("risk_summary", {}) for reading in readings]
+        highest = max(summaries, key=lambda item: {"protection": 4, "warning": 3, "watch": 2, "unknown": 1, "normal": 0}.get(item.get("state"), 0), default={})
+        risk["summary_data"] = highest
+        if session.scenario == "device_monitoring" and readings:
+            systems_risks = [
+                {**item, "device_id": reading["id"], "device_name": reading["name"]}
+                for reading in readings for item in reading["risks"]
+            ]
+            risk["risks"] = systems_risks
+            priority = {"protection": 3, "warning": 2, "watch": 1}
+            top = max(systems_risks, key=lambda item: priority.get(item["state"], 0), default=None)
+            if top and top["state"] in priority:
+                risk.update(state=top["state"], device_id=top["device_id"], device_name=top["device_name"],
+                            event=top["risk_id"], event_id=top.get("event_id"),
+                            summary=f"{top['device_name']} · {top['label']}")
     else:
         risk = {
             "state": "standby",
@@ -313,6 +426,7 @@ def frame_at(session: DemoRun, now: float, readings=None, observe_mock: bool = T
     session.latest = {
         "run_id": session.id, "active": session.active, "elapsed_seconds": elapsed,
         "scenario": session.scenario,
+        "decision_mode": session.decision_mode, "decision_fallback": session.ai_auto_fallback,
         "time_basis": "demo_seconds", "devices": readings,
         "grid": {
             "city": CITY_NAME,
@@ -322,7 +436,8 @@ def frame_at(session: DemoRun, now: float, readings=None, observe_mock: bool = T
             "demand_mw": demand, "gross_mwe": gross, "generation_mw": net,
             "net_basis": "digital_twin_net",
             "demand_mode": session.demand_mode,
-            "shortfall_mw": gap,
+            **city_balance(net, demand, storage["discharge_mw"]),
+            "storage": storage,
             "history": list(session.history),
         },
         "risk": risk,
@@ -359,17 +474,21 @@ def read_supply():
         now = monotonic()
         if run and run.active:
             frame = run.latest or frame_at(run, now)
+            grid = frame["grid"]
             return {
                 "active": True,
                 "run_id": frame["run_id"],
                 "elapsed_seconds": frame["elapsed_seconds"],
                 "city": {
                     "name": CITY_NAME,
-                    "demand_mw": frame["grid"]["demand_mw"],
-                    "shortfall_mw": frame["grid"]["shortfall_mw"],
-                    "demand_mode": frame["grid"]["demand_mode"],
+                    "demand_mw": grid["demand_mw"],
+                    "shortfall_mw": grid["shortfall_mw"],
+                    "generation_deficit_mw": grid["generation_deficit_mw"],
+                    "served_mw": grid["served_mw"],
+                    "demand_mode": grid["demand_mode"],
                 },
-                "virtual_grid_point": frame["grid"]["virtual_grid_point"],
+                "virtual_grid_point": grid["virtual_grid_point"],
+                "storage": grid["storage"],
                 "devices": frame["devices"],
                 "risk": frame["risk"],
             }
@@ -390,13 +509,26 @@ def read_supply():
             "active": False,
             "run_id": None,
             "elapsed_seconds": None,
-            "city": {"name": CITY_NAME, "demand_mw": None, "shortfall_mw": None, "demand_mode": None},
+            "city": {"name": CITY_NAME, "demand_mw": None, "shortfall_mw": None, "demand_mode": None,
+                     "generation_deficit_mw": None, "served_mw": None},
             "virtual_grid_point": {
                 "name": VIRTUAL_GRID_POINT, "supply_mw": None,
                 "device_count": len(devices),
             },
             "devices": devices,
+            "storage": storage_snapshot(run),
             "risk": {"state": "standby", "summary": "演示未启动"},
+        }
+
+
+@router.get("/storage")
+def read_storage():
+    with state_lock:
+        return {
+            "active": bool(run and run.active),
+            "run_id": run.id if run else None,
+            "elapsed_seconds": run.sampled_at - run.started if run else None,
+            **storage_snapshot(run),
         }
 
 
@@ -411,7 +543,21 @@ def start_demo(settings: DemoStartSettings | None = None):
         if any(state.pulse and state.pulse.elapsed(now) < state.pulse.duration for _, state in devices):
             raise HTTPException(409, "有装置正在独立运行脉冲。请结束该脉冲并等冷却完成。")
         demand, mode = demand_value(settings, devices)
-        session = DemoRun(uuid4().hex, now, demand, mode, now, scenario=getattr(settings, "scenario", "manual"))
+        scenario = getattr(settings, "scenario", "manual")
+        decision_mode = getattr(settings, "decision_mode", None)
+        if decision_mode is not None and scenario != "auto_tearing_mode":
+            raise HTTPException(422, "判定模式仅用于自动撕裂模演示。")
+        session = DemoRun(uuid4().hex, now, demand, mode, now, scenario=scenario, decision_mode=decision_mode)
+        if decision_mode == "live":
+            from .ai.config import get_config
+
+            config = get_config()
+            if not config.live or not config.configured:
+                raise HTTPException(409, "请先在 AI Mission 启动真实 AI 模式。")
+            if not config.auto_enabled:
+                raise HTTPException(409, "请先将 FAS_AI_AUTO 设为 true，启用自动判定。")
+            session.ai_auto_defer = True
+            session.ai_auto_deadline = now + RAMP_UP_SECONDS + config.timeout_seconds + config.auto_interval_seconds + 10.0
         for device, state in devices:
             connect_device(session, device, state, now)
         run = session
@@ -425,6 +571,8 @@ def set_demand(run_id: str, settings: DemandSettings):
         session = active_run(run_id)
         now = monotonic()
         readings = collect(session, now)
+        previous = session.demand_mw
+        previous_mode = session.demand_mode
         if settings.demand_mw is None:
             net = sum(device["net_mwe"] for device in readings)
             session.demand_mw = round(net * PRESET_DEMAND_FRACTION, 3)
@@ -432,7 +580,131 @@ def set_demand(run_id: str, settings: DemandSettings):
         else:
             session.demand_mw = settings.demand_mw
             session.demand_mode = "manual"
-        return frame_at(session, now, readings)
+        frame = frame_at(session, now, readings)
+        if session.scenario == "device_monitoring" and session.demand_mw != previous:
+            session.demand_revision += 1
+            for review in session.reviews.values():
+                if review["kind"] == "demand" and review["status"] in {"analyzing", "pending"}:
+                    review["status"] = "superseded"
+            review = operations.queue_review(
+                session, now, "demand", "城市用电需求变更", ("keep_demand", "restore_demand"),
+                "restore_demand" if frame["grid"]["shortfall_mw"] > 0.0005 else "keep_demand",
+                {"previous_mw": previous, "previous_mode": previous_mode, "demand_mw": session.demand_mw,
+                 "revision": session.demand_revision, "grid": operation_grid(frame)},
+            )
+            session.log(now, "电力子 Agent", f"城市需求由 {previous:g} MW 调整为 {session.demand_mw:g} MW。",
+                        operation={"event_id": review["event_id"]})
+            return frame_at(session, now, readings)
+        return frame
+
+
+def operation_grid(frame):
+    grid = frame["grid"]
+    return {
+        "generation_mw": grid["generation_mw"], "demand_mw": grid["demand_mw"],
+        "shortfall_mw": grid["shortfall_mw"], "storage_discharge_mw": grid["storage"]["discharge_mw"],
+        "storage_soc": grid["storage"]["soc"],
+    }
+
+
+class InjectionSettings(BaseModel):
+    risk_id: str
+    severity: TearingSeverity
+
+
+class FrcModeSettings(BaseModel):
+    mode: Literal["steady", "pulse"]
+
+
+class ReviewDecision(BaseModel):
+    action: str
+
+
+@router.post("/{run_id}/devices/{device_id}/instabilities")
+def inject_instability(run_id: str, device_id: str, settings: InjectionSettings):
+    with state_lock:
+        session = active_run(run_id)
+        device = device_metadata(device_id)
+        state = current_state(device)
+        now = monotonic()
+        if session.scenario != "device_monitoring" or state.demo_run_id != run_id:
+            raise HTTPException(409, "请从总览启动全系统演示。")
+        review = operations.inject(session, device, state, now, settings.risk_id, settings.severity)
+        frame = frame_at(session, now)
+        review["evidence"]["grid"] = operation_grid(frame)
+        if review["evidence"]["local_protection"]:
+            session.log(now, "电力子 Agent", "保护后按实时缺口调度电力库存。",
+                        operation={"event_id": review["event_id"], "grid": operation_grid(frame)})
+            frame_at(session, now)
+        return review
+
+
+@router.post("/{run_id}/devices/{device_id}/frc-mode")
+def set_frc_mode(run_id: str, device_id: str, settings: FrcModeSettings):
+    with state_lock:
+        session = active_run(run_id)
+        device = device_metadata(device_id)
+        if device["type"] != "frc" or session.scenario != "device_monitoring":
+            raise HTTPException(409, "只有参与当前演示的 FRC 可切换工况。")
+        state = current_state(device)
+        if state.demo_run_id != run_id or state.held or state.injected_risk or device_id in session.pulse_events:
+            raise HTTPException(409, "当前无法切换工况，请先处理装置异常。")
+        now = monotonic()
+        if state.frc_mode != settings.mode:
+            state.frc_mode = settings.mode
+            state.frc_pulse = FrcPulse(now, state.inputs) if settings.mode == "pulse" else None
+            state.demo_cycle = 1 if state.frc_pulse else 0
+            state.record_change()
+        frame_at(session, now)
+        return telemetry_device(device, state, now, utc_timestamp())
+
+
+@router.get("/reviews")
+def list_reviews():
+    with state_lock:
+        return {"run_id": run.id if run else None, "active": bool(run and run.active),
+                "scenario": run.scenario if run and run.active else None,
+                "reviews": list(run.reviews.values()) if run else []}
+
+
+@router.post("/{run_id}/devices/{device_id}/analysis")
+def request_review_analysis(run_id: str, device_id: str):
+    with state_lock:
+        session = active_run(run_id)
+        if session.scenario != "device_monitoring":
+            raise HTTPException(409, "请从总览启动全系统演示。")
+        device = device_metadata(device_id)
+        state = current_state(device)
+        now = monotonic()
+        for review in session.reviews.values():
+            if review["device_id"] == device_id and review["status"] in {"analyzing", "pending"}:
+                return review
+        frame = telemetry_device(device, state, now, utc_timestamp())
+        evidence = {"risks": frame["risks"], "phase": frame["phase"], "actual_inputs": frame["actual_inputs"],
+                    "net_before_mw": frame["outputs"]["net_electric_mwe"], "frc_pulse": frame.get("frc_pulse")}
+        actionable = [risk for risk in frame["risks"] if risk["state"] in {"warning", "protection"}]
+        if state.held:
+            evidence["active_instability_id"] = state.injected_risk["event_id"] if state.injected_risk else None
+            options = ("continue", "resume")
+        else:
+            options = ("continue", "pause_next" if state.frc_pulse else "hold") if actionable else ("continue",)
+        return operations.queue_review(
+            session, now, "manual_analysis", f"{device['name']} · 工况分析",
+            options, "continue", evidence, device_id=device_id,
+        )
+
+
+@router.post("/{run_id}/reviews/{event_id}")
+def review_decision(run_id: str, event_id: str, settings: ReviewDecision):
+    with state_lock:
+        session = active_run(run_id)
+        review = session.reviews.get(event_id)
+        if review is None:
+            raise HTTPException(404, "找不到这条待审方案。")
+        now = monotonic()
+        operations.decide(session, review, settings.action, now)
+        frame_at(session, now)
+        return review
 
 
 @router.post("/{run_id}/tearing-mode")
@@ -476,6 +748,10 @@ def stop_demo(run_id: str):
         session.active = False
         for _, state in attached_devices():
             state.pulse = None
+            state.frc_pulse = None
+            state.frc_mode = "steady"
+            state.held = False
+            state.injected_risk = None
             state.demo_run_id = None
             state.demo_cycle = 0
             state.demo_fault = False

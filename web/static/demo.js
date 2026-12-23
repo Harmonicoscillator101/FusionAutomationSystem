@@ -1,18 +1,20 @@
 import { connectDemo } from "./demo-client.js";
 import { phases } from "./device-phases.js";
 import { canvasFrame, path } from "./tokamak/section.js";
+import { postOperation } from "./operations.js";
 
 const element = id => document.getElementById(id);
-const controls = { start: element("demo-start"), stop: element("demo-stop"), demand: element("demo-apply-demand") };
-const demandMode = element("demand-mode");
-const demandInput = element("demand-input");
-const scenario = element("demo-scenario");
-const autoScenarioOption = scenario.querySelector('option[value="auto_tearing_mode"]');
+const controls = {
+  start: element("demo-start"), stop: element("demo-stop"),
+};
+const aiMode = element("home-ai-select");
 const aiModeNote = element("home-ai-mode");
 const canvas = element("demo-power-chart");
 const power = value => value.toFixed(3) + " MW";
 const deviceRows = new Map();
+const riskStateLabels = { normal: "正常", watch: "关注", warning: "预警", protection: "保护", unknown: "未知" };
 let state;
+let aiStatus;
 
 function describeHomeAiMode(status) {
   if (!status || typeof status !== "object") return null;
@@ -29,7 +31,6 @@ function describeHomeAiMode(status) {
   if (mode === "live" && !fallback && status.configured !== false && status.live !== false) {
     return {
       state: "live",
-      option: "撕裂模逐步加重（DeepSeek Agent）",
       note: `真实 Agent 模式：${provider} · ${model}`,
       warning: false,
     };
@@ -37,38 +38,37 @@ function describeHomeAiMode(status) {
   if (fallback) {
     return {
       state: "fallback",
-      option: "撕裂模逐步加重（Mock）",
       note: `Mock 确定性回退：${reason || "真实模型不可用"}`,
       warning: true,
     };
   }
   return {
     state: "mock",
-    option: "撕裂模逐步加重（Mock）",
-    note: "Mock 模式：未配置真实模型（使用确定性规则）",
+    note: "当前由 Mock 规则生成分析方案。",
     warning: false,
   };
 }
 
-function applyHomeAiMode(status) {
-  const mode = describeHomeAiMode(status);
+function renderHomeAiMode() {
+  const mode = describeHomeAiMode(aiStatus);
   if (!mode) return;
-  if (autoScenarioOption) autoScenarioOption.textContent = mode.option;
-  if (aiModeNote) {
-    aiModeNote.textContent = mode.note;
-    aiModeNote.dataset.aiState = mode.state;
-    aiModeNote.classList.toggle("demo-warning", mode.warning);
-    aiModeNote.title = mode.note;
-  }
+  const fallback = state?.active && state.decision_fallback;
+  const note = fallback ? `本轮已回退至 Mock：${fallback}` : mode.note;
+  if (aiModeNote.textContent !== note) aiModeNote.textContent = note;
+  aiModeNote.dataset.aiState = fallback ? "fallback" : mode.state;
+  aiModeNote.classList.toggle("demo-warning", Boolean(fallback || mode.warning));
+  aiMode.value = aiStatus.mode;
 }
 
 async function loadHomeAiMode() {
   try {
     const response = await fetch("/api/ai/status", { cache: "no-store" });
-    if (!response.ok) return;
-    applyHomeAiMode(await response.json());
+    if (!response.ok) throw new Error("无法读取 AI 模式");
+    aiStatus = await response.json();
+    renderHomeAiMode();
+    aiMode.disabled = false;
   } catch {
-    // Keep the default Mock labels when the AI status endpoint is unavailable.
+    aiModeNote.textContent = "暂时无法读取 AI 模式。";
   }
 }
 
@@ -145,12 +145,16 @@ function renderDevices(devices, active) {
       heading.scope = "row";
       heading.append(link);
       row.append(heading);
-      deviceRows.set(device.id, { row, type: row.insertCell(), phase: row.insertCell(), output: row.insertCell() });
+      deviceRows.set(device.id, { row, type: row.insertCell(), phase: row.insertCell(), risk: row.insertCell(), output: row.insertCell() });
     }
     const cells = deviceRows.get(device.id);
     cells.type.textContent = device.type_label;
-    cells.phase.textContent = active ? `${phases[device.phase]}${device.fault ? " · 撕裂模" : ""}` : "—";
+    cells.phase.textContent = active ? `${phases[device.phase]}${device.fault ? " · 保护/暂停" : ""}` : "—";
     cells.phase.classList.toggle("demo-alert", Boolean(device.fault));
+    const risk = device.risk_summary || {};
+    const riskState = active ? (risk.state || "normal") : "";
+    cells.risk.textContent = active ? `${riskStateLabels[riskState] || riskState}${risk.active_count ? ` · ${risk.highest_risk_label}` : ""}` : "—";
+    cells.risk.className = riskState ? `risk-${riskState}` : "";
     cells.output.textContent = active ? power(device.net_mwe) : "—";
   }
   for (const [id, cells] of deviceRows) {
@@ -160,28 +164,9 @@ function renderDevices(devices, active) {
   }
 }
 
-function renderDemandSettings(snapshot, pending) {
-  if (snapshot.active && (!state?.active || state.run_id !== snapshot.run_id)) {
-    demandMode.value = snapshot.grid.demand_mode;
-    if (snapshot.grid.demand_mode === "manual") demandInput.value = snapshot.grid.demand_mw;
-  }
-  const manual = demandMode.value === "manual";
-  demandMode.disabled = pending;
-  demandInput.disabled = pending;
-  element("demand-input-label").hidden = !manual;
-  controls.demand.hidden = !snapshot.active;
-  controls.demand.disabled = pending;
-  element("demand-hint").textContent = !snapshot.active && !manual ?
-    `预设 ${power(snapshot.preset_demand_mw)}，取当前装置预计净出力的 95%（托卡马克按平顶估算）。` :
-    manual ? "手动需求以 MW 输入，范围 0–1000 MW。" : "更新预设时，取当时总净出力的 95%。";
-}
-
 function render(snapshot, pending) {
-  renderDemandSettings(snapshot, pending);
   state = snapshot;
   const { active, run_id: runId, grid, risk } = snapshot;
-  if (active) scenario.value = snapshot.scenario;
-  scenario.disabled = active || pending;
   element("demo-state").textContent = active ? "正在运行 · " + snapshot.elapsed_seconds.toFixed(1) + " 演示秒" :
     runId ? "演示已结束" : "待启动";
   controls.start.hidden = active;
@@ -199,28 +184,39 @@ function render(snapshot, pending) {
   const riskLabel = element("demo-risk");
   const protection = active && risk.state === "protection";
   const warning = active && risk.state === "warning";
-  riskLabel.textContent = active ? (protection || warning ? risk.summary : "监测中") : "—";
+  riskLabel.textContent = active ? (protection || warning || risk.state === "watch" ? risk.summary : "监测中") : "—";
   riskLabel.title = active ? (risk.summary || "") : "";
   riskLabel.classList.toggle("demo-alert", protection);
   riskLabel.classList.toggle("demo-warning", warning);
   if (active) {
     element("demo-balance").textContent =
-      `总毛功率 ${power(grid.gross_mwe)} · 总净出力为各装置实时净出力直接汇总（虚拟并网点）`;
+      `总毛功率 ${power(grid.gross_mwe)} · 库存补供 ${power(grid.storage.discharge_mw)} · 城市实际获供 ${power(grid.served_mw)}`;
     drawGridHistory(grid, risk.fault_time_seconds);
   }
 }
 
-demandMode.addEventListener("change", () => renderDemandSettings(state, false));
+aiMode.addEventListener("change", async () => {
+  aiMode.disabled = true;
+  try {
+    aiStatus = await postOperation("/api/ai/mode", { mode: aiMode.value });
+    renderHomeAiMode();
+  } catch (error) {
+    aiMode.value = aiStatus?.mode ?? "mock";
+    aiModeNote.textContent = error.message;
+  } finally {
+    aiMode.disabled = false;
+  }
+});
+window.addEventListener("focus", loadHomeAiMode);
 loadHomeAiMode();
 connectDemo({
   controls, render, status: element("demo-error"),
+  commandUrl(action, snapshot) {
+    if (action === "start") return "/api/demo/start";
+    return `/api/demo/${snapshot.run_id}/${action}`;
+  },
   commandBody(action) {
-    if (action === "stop") return undefined;
-    const settings = action === "start" ? { scenario: scenario.value } : {};
-    if (demandMode.value === "preset") return settings;
-    const value = demandInput.valueAsNumber;
-    if (!Number.isFinite(value) || value < 0 || value > 1000) throw new Error("请输入 0 到 1000 之间的用电需求。");
-    return { ...settings, demand_mw: value };
+    if (action === "start") return { scenario: "device_monitoring" };
   },
 });
 new ResizeObserver(() => {

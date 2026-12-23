@@ -76,8 +76,14 @@
 #demo-state { color: var(--accent); font-variant-numeric: tabular-nums; }
 
 .demand-settings { display: flex; flex-wrap: wrap; align-items: end; gap: .6rem .85rem; margin-block: 1.25rem; }
-.demand-settings label { display: grid; gap: .25rem; color: var(--muted); font-size: .84rem; }
+.demand-settings label, .demo-fault label { display: grid; gap: .25rem; color: var(--muted); font-size: .84rem; }
 .demand-settings .demo-note { flex-basis: 100%; }
+.demo-fault { margin: 0 0 1.25rem; min-inline-size: 0; border: 1px solid var(--line); border-left: 3px solid var(--accent); }
+.demo-fault legend { color: var(--text); font-size: .88rem; font-weight: 750; }
+.demo-fault-actions { display: flex; flex-wrap: wrap; gap: .6rem; align-items: end; }
+.demo-fault select { max-width: min(15rem, 100%); }
+.demo-fault-actions label { min-width: 0; }
+.demo-fault a { display: inline-block; color: var(--accent); }
 .demo :is(input, select, button) {
   min-height: 2.35rem;
   padding: .38rem .68rem;
@@ -111,6 +117,8 @@
 .energy-overview thead th { color: var(--muted); font-weight: 550; }
 .energy-overview tbody th { font-weight: 600; }
 .energy-overview td:last-child { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.energy-overview .risk-watch { color: var(--amber); }
+.energy-overview .risk-warning, .energy-overview .risk-protection { color: var(--red); font-weight: 700; }
 
 @media (max-width: 650px) {
   .home-shell { width: calc(100% - 1.5rem); }

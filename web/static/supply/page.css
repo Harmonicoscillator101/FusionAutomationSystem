@@ -56,7 +56,7 @@
   transform: translateY(-50%) rotate(45deg);
 }
 
-.node-column { display: flex; justify-content: center; }
+.node-column { display: grid; gap: .5rem; }
 .grid-node {
   width: 100%; min-height: 9.2rem; padding: 1rem 1.05rem;
   display: flex; flex-direction: column; justify-content: center; gap: .35rem;
@@ -67,6 +67,11 @@
 .grid-node strong { color: var(--accent); font-family: var(--mono); font-size: clamp(1.15rem, 2vw, 1.55rem); font-weight: 600; }
 .grid-node span { color: var(--muted); font-size: .76rem; line-height: 1.45; }
 .grid-node.vpp { border-top: 4px solid var(--accent); }
+.grid-node.storage { min-height: 0; border-left: 3px solid var(--accent); }
+.grid-node.storage strong { font-size: 1.04rem; }
+.grid-node.storage meter { width: 100%; height: .8rem; }
+#storage-warning { color: var(--red); font-weight: 650; }
+#storage-warning:empty { display: none; }
 .grid-node.city { border-top: 4px solid var(--ink); }
 .grid-node.city strong { color: var(--ink); }
 .grid-node.city.shortfall strong { color: var(--red); }
@@ -89,19 +94,19 @@
     transition: background-color var(--motion-quick) ease;
   }
   .supply-metrics strong, .grid-node strong { transition: color var(--motion-quick) ease; }
-  [data-flowing] .flow-link i::before {
+  [data-flowing] .flow-link:not(.to-city) i::before, [data-serving] .flow-link.to-city i::before {
     content: ""; position: absolute; inset: 0;
     background: linear-gradient(90deg, transparent 42%, var(--cream) 50%, transparent 58%) no-repeat;
     background-size: 220% 100%;
     animation: supply-flow 1.25s linear infinite;
   }
-  [data-flowing] .flow-link.to-city i::before { animation-delay: -.55s; }
+  [data-serving] .flow-link.to-city i::before { animation-delay: -.55s; }
 }
 
 @keyframes supply-flow { from { background-position: 100% 0; } to { background-position: 0 0; } }
 
 @media (max-width: 980px) and (prefers-reduced-motion: no-preference) {
-  [data-flowing] .flow-link i::before {
+  [data-flowing] .flow-link:not(.to-city) i::before, [data-serving] .flow-link.to-city i::before {
     background-image: linear-gradient(180deg, transparent 42%, var(--cream) 50%, transparent 58%);
     background-size: 100% 220%;
     animation-name: supply-flow-vertical;
@@ -109,3 +114,7 @@
 }
 
 @keyframes supply-flow-vertical { from { background-position: 0 100%; } to { background-position: 0 0; } }
+.city-demand-form { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; grid-column: 1 / -1; margin: 0 0 .5rem; }
+.city-demand-form input, .city-demand-form button { background: var(--panel); border: 1px solid var(--line-2); color: var(--text); padding: .4rem .6rem; font: inherit; }
+.city-demand-form input { width: 7rem; }
+.city-demand-form p { margin: 0; color: var(--muted); }

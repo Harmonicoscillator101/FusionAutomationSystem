@@ -105,6 +105,8 @@ def apply_decision(
         session = demo.run
         if session is None or not session.active or observation.run_id != session.id:
             return _deny(action, event_id, device_id, "全系统演示未启动或已结束，无法执行处置。")
+        if session.scenario == "device_monitoring":
+            return _deny(action, event_id, device_id, "本轮处置方案由 AI Mission 的操作员审核。")
         if session.ai_takeover:
             return _deny(action, event_id, device_id, "当前处于人工接管，Agent 仅提供建议，不执行处置。")
         if confidence < config.min_confidence:

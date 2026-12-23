@@ -73,7 +73,7 @@ TOOL_DEFINITIONS: list[dict] = [
     ),
     _tool(
         "read_city_supply",
-        "读取虚拟并网点、城市用电需求、供电缺口和当前风险摘要。",
+        "读取虚拟并网点、城市需求、电力库存、补供后的缺口和当前风险摘要。",
         {},
     ),
     _tool(
@@ -137,6 +137,9 @@ def _read_device_telemetry(arguments: dict, context: ToolContext) -> ToolExecuti
         "actual_inputs": frame["actual_inputs"],
         "outputs": frame["outputs"],
         "pulse": frame["pulse"],
+        "frc_pulse": frame.get("frc_pulse"),
+        "risks": frame["risks"],
+        "risk_summary": frame["risk_summary"],
         "demo": frame.get("demo"),
         "energy_fault": frame.get("energy_fault"),
     }
@@ -162,9 +165,12 @@ def _read_city_supply(arguments: dict, context: ToolContext) -> ToolExecution:
     payload = demo.read_supply()
     if payload.get("active"):
         city = payload["city"]
+        storage = payload["storage"]
+        status = {"normal": "正常", "low": "库存不足", "empty": "库存耗尽"}[storage["status"]]
         summary = (
             f"读取城市供电：需求 {city['demand_mw']} MW，"
-            f"缺口 {city['shortfall_mw']} MW，风险 {payload['risk']['state']}。"
+            f"缺口 {city['shortfall_mw']} MW，库存 {storage['soc']:.1%}（{status}），"
+            f"库存补供 {storage['discharge_mw']:.3f} MW，装置风险 {payload['risk']['state']}。"
         )
     else:
         summary = "读取城市供电：演示尚未启动。"

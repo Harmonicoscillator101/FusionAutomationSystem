@@ -130,6 +130,8 @@ def build_observation(target_device_id: str, event_id: str) -> Observation:
                     },
                     pulse=_pulse_summary(frame.get("pulse")),
                     tearing_signal=tearing_signal,
+                    risks=list(frame.get("risks", [])),
+                    risk_summary=dict(frame.get("risk_summary", {})),
                 )
             )
         target = next((item for item in devices if item.device_id == target_device_id), None)
@@ -140,14 +142,15 @@ def build_observation(target_device_id: str, event_id: str) -> Observation:
             demand = session.demand_mw
             net = round(sum((item.outputs.get("net_electric_mwe") or 0.0) for item in devices), 3)
             gross = round(sum((item.outputs.get("gross_electric_mwe") or 0.0) for item in devices), 3)
-            gap = round(max(0.0, demand - net), 3)
+            storage = session.storage.snapshot(session.storage.dispatch(net, demand, demo.TICK_SECONDS))
             elapsed = round(now - session.started, 3)
             grid = {
                 "city": demo.CITY_NAME,
                 "virtual_grid_point": demo.VIRTUAL_GRID_POINT,
                 "demand_mw": demand,
                 "supply_mw": net,
-                "shortfall_mw": gap,
+                **demo.city_balance(net, demand, storage["discharge_mw"]),
+                "storage": storage,
                 "gross_mwe": gross,
                 "demand_mode": session.demand_mode,
                 "device_count": len(devices),
@@ -193,6 +196,9 @@ def build_observation(target_device_id: str, event_id: str) -> Observation:
                 "demand_mw": None,
                 "supply_mw": None,
                 "shortfall_mw": None,
+                "generation_deficit_mw": None,
+                "served_mw": None,
+                "storage": demo.storage_snapshot(session),
                 "gross_mwe": None,
                 "demand_mode": None,
                 "device_count": len(devices),
@@ -205,6 +211,7 @@ def build_observation(target_device_id: str, event_id: str) -> Observation:
             allowed_actions = ["observe"]
 
         return Observation(
+            decision_mode=session.decision_mode if active and session else None,
             event_id=event_id,
             run_id=session.id if active and session is not None else None,
             active=active,
@@ -228,6 +235,13 @@ def _target(observation: Observation) -> DeviceObservation:
     if target is None:
         raise ProviderError("目标装置不在本次快照中", code="invalid_response")
     return target
+
+
+def _highest_risk_id(observation: Observation) -> str | None:
+    target = _target(observation)
+    rank = {"protection": 4, "warning": 3, "watch": 2, "unknown": 1, "normal": 0}
+    risk = max(target.risks, key=lambda item: rank.get(item.get("state", "unknown"), 1), default=None)
+    return risk.get("risk_id") if risk and risk.get("state") in {"watch", "warning", "protection"} else None
 
 
 def _magnetic_reference(target: DeviceObservation) -> dict[str, Any]:
@@ -259,6 +273,8 @@ def _subagent_payload(
             "condition": target.condition,
             "outputs": target.outputs,
             "pulse": target.pulse,
+            "risks": target.risks,
+            "risk_summary": target.risk_summary,
         },
         "incident": observation.incident.model_dump() if observation.incident else None,
     }
@@ -309,7 +325,7 @@ def _subagent_system(role: AgentRole, observation: Observation) -> str:
         "plasma": "关注运行阶段、温度/密度、聚变与中子功率，判断是否存在异常候选。",
         "magnet": "关注撕裂模信号、阈值持续时间、磁场参考与脉冲阶段，判断磁体风险。",
         "thermal": "关注电子/离子温度、等离子体热储能和阶段趋势，判断热负荷风险。",
-        "electrical": "关注毛电/厂用电/净出力与城市需求、并网点供电、缺口，判断电力侧影响。",
+        "electrical": "核对净出力、城市需求、库存剩余量和补供后的缺口；库存为 low 或 empty 时上报电力预警。",
         "safety": "汇总所有子 Agent 结论，结合保护锁、人工接管和允许动作给出最终安全等级。",
     }[role]
     return (
@@ -399,12 +415,20 @@ def _coordinator_system(observation: Observation, config: AIConfig) -> str:
         if observation.scenario == "auto_tearing_mode"
         else "当前是手动场景：依据遥测和子 Agent 证据判断；只有目标为处于平顶期的托卡马克时才可给 warn/protect。"
     )
+    if observation.decision_mode == "live":
+        scenario_rules = (
+            "当前由真实模型判定，输入为数字孪生的模拟撕裂模信号。"
+            "结合最新遥测、信号趋势和子 Agent 的证据决定观察、预警或保护。"
+            "0.35 是允许预警的下限，0.70 且持续至少 1 演示秒是允许保护的下限。"
+        )
     return (
         "你是 FAS 的“系统管理 Agent”（Coordinator），负责聚变装置、虚拟并网点和示范城市的系统级管理。"
         "你只能观察、判断、解释和提出动作；不能直接修改装置状态，所有动作必须由确定性策略层校验后执行。\n"
+        "电力子 Agent 依据实时缺口自动调度库存。可通过 read_city_supply 核对补供及低库存告警。装置决策仍依据装置工况。\n"
         f"本次目标装置：{target.name}（{observation.target_device_id}，{target.type}），当前阶段：{target.phase}。"
         f"事件 ID：{observation.event_id}。\n"
         f"{scenario_rules}\n"
+        "风险目录包含密度极限、等离子体压力、热负荷、磁体失超裕度、真空异常以及装置特有风险。先读取风险对象，引用 risk_id、value、threshold 和 state 作为证据。\n"
         "决策规则：\n"
         "1. decision 只能是 observe、warn、protect；confidence 取 0 到 1。\n"
         f"2. 若 decision 不是 observe，confidence 必须不低于 {config.min_confidence:.2f}，否则策略层不会执行。\n"
@@ -632,6 +656,7 @@ def _log_system_event(
                 # thresholds so the demonstration can always finish.
                 session.ai_auto_disabled = True
                 session.ai_auto_defer = False
+                session.ai_auto_fallback = result.fallback_reason or "真实 Agent 不可用，已使用确定性回退。"
             elif policy.status == "applied" and policy.action == "trigger_tearing_protection":
                 session.ai_auto_defer = False
                 session.ai_auto_disabled = True
@@ -720,7 +745,7 @@ def run_analysis(
                 if observation.scenario == "auto_tearing_mode" and config.policy_guard:
                     required = auto_required_decision(observation)
                     if required is not None:
-                        if SEVERITY_RANK[decision] < SEVERITY_RANK[required]:
+                        if observation.decision_mode != "live" and SEVERITY_RANK[decision] < SEVERITY_RANK[required]:
                             raise ProviderError(
                                 f"模型决策 {_decision_label(decision)} 低于安全阈值要求 "
                                 f"{_decision_label(required)}，使用确定性回退",
@@ -785,6 +810,7 @@ def run_analysis(
             fallback=fallback,
             fallback_reason=fallback_reason,
             target_device_id=observation.target_device_id,
+            risk_id=_highest_risk_id(observation),
             decision=decision,
             confidence=confidence,
             reason=reason,

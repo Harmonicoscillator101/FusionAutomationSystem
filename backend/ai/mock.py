@@ -54,6 +54,8 @@ def analyze(observation: Observation) -> MockResult:
     actual = target.condition if target else {}
     outputs = target.outputs if target else {}
     city_gap = grid.get("shortfall_mw") or 0.0
+    storage = grid.get("storage") or {}
+    storage_warning = observation.active and storage.get("status") in ("low", "empty")
 
     if observation.protection_used:
         decision: Decision = "observe"
@@ -109,6 +111,8 @@ def analyze(observation: Observation) -> MockResult:
         f"装置毛电功率 {outputs.get('gross_electric_mwe', '—')} MWe，净电功率 {outputs.get('net_electric_mwe', '—')} MWe",
         f"城市需求 {grid.get('demand_mw', '—')} MW，并网点供电 {grid.get('supply_mw', '—')} MW，缺口 {city_gap:.3f} MW",
     ]
+    if observation.active and storage:
+        electrical_evidence.append(f"电力库存 {storage['soc']:.1%}，补供 {storage['discharge_mw']:.3f} MW")
     safety_evidence = [
         f"保护已触发：{'是' if observation.protection_used else '否'}",
         f"人工接管：{'是' if observation.takeover else '否'}",
@@ -145,6 +149,10 @@ def analyze(observation: Observation) -> MockResult:
         electrical_recommendation = "继续监测并网点净出力和城市缺口。"
         safety_recommendation = "保持观察；若出现新的事件信号，再由策略层评估。"
         plasma_recommendation = "保持当前工况，继续采样。"
+
+    if storage_warning:
+        electrical_severity = "warn"
+        electrical_recommendation += " 电力库存不足，监测剩余补供能力。"
 
     findings = [
         _finding(observation, "plasma", plasma_severity, 0.90, plasma_evidence, plasma_recommendation),

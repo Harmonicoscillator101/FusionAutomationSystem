@@ -86,6 +86,7 @@ class ModelResponse(BaseModel):
     role: str | None = None
     evidence: list[str] = Field(default_factory=list)
     recommendation: str = ""
+    risk_id: str | None = None
 
     @field_validator("decision", mode="before")
     @classmethod
@@ -252,6 +253,8 @@ class DeviceObservation(BaseModel):
     outputs: dict[str, Any] = Field(default_factory=dict)
     pulse: dict[str, Any] | None = None
     tearing_signal: float | None = None
+    risks: list[dict[str, Any]] = Field(default_factory=list)
+    risk_summary: dict[str, Any] = Field(default_factory=dict)
 
 
 class IncidentObservation(BaseModel):
@@ -265,6 +268,7 @@ class IncidentObservation(BaseModel):
 
 
 class Observation(BaseModel):
+    decision_mode: Literal["mock", "live"] | None = None
     """One system snapshot shared by every agent in the same analysis cycle."""
 
     model_config = ConfigDict(extra="ignore")
@@ -330,6 +334,7 @@ class AgentRunResult(BaseModel):
     fallback: bool = False
     fallback_reason: str | None = None
     target_device_id: str = "tokamak-01"
+    risk_id: str | None = None
     decision: Decision = "observe"
     confidence: float = 0.0
     reason: str = ""

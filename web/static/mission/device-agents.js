@@ -1,5 +1,7 @@
 import { connectDemo } from "../demo-client.js";
 import { phases } from "../device-phases.js";
+import { demoDeviceUrl, postOperation } from "../operations.js";
+import { mountReviews } from "./reviews.js";
 
 const element = id => typeof document === "undefined" ? null : document.getElementById(id);
 const api = "/api/device-agents";
@@ -80,6 +82,7 @@ const toolLabels = {
   trigger_tearing_protection: "触发撕裂模保护",
   record_agent_event: "记录 Agent 事件",
 };
+const riskLabels = { normal: "正常", watch: "关注", warning: "预警", protection: "保护", unknown: "未知" };
 const policyTones = { applied: "ok", skipped: "skipped", denied: "error", proposed: "proposed" };
 
 const asText = value => typeof value === "string" ? value.trim() : "";
@@ -289,6 +292,8 @@ export function describeEventAi(event) {
 const query = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
 let selected = query.get("device");
 let view = Object.hasOwn(viewNames, query.get("view")) ? query.get("view") : "live";
+let replayEventId = null;
+let refreshReviews;
 let latest;
 let pending = false;
 let catalogKey;
@@ -314,7 +319,8 @@ let aiRunsLastAttemptAt = 0;
 let aiLastStatusRunKey = "";
 
 function renderParameters(list, parameters) {
-  list.replaceChildren(...Object.entries(parameters).map(([key, value]) => {
+  const known = Object.entries(parameters).filter(([key]) => Object.hasOwn(metricSpecs, key));
+  list.replaceChildren(...known.map(([key, value]) => {
     const [label, unit] = metricSpecs[key];
     const item = document.createElement("div");
     const name = document.createElement("dt");
@@ -360,6 +366,26 @@ function renderChildren(children) {
     card.status.classList.toggle("warning", ["fault_signal", "protecting"].includes(child.status));
     renderParameters(card.parameters, child.parameters);
   }
+}
+
+function renderRisks(frame) {
+  const risks = frame.risks || [];
+  const summary = frame.risk_summary || {};
+  element("mission-risk-summary").textContent = `${riskLabels[summary.state] || "监测中"} · ${summary.active_count || 0}/${summary.risk_count || risks.length} 项关注`;
+  element("mission-risks").replaceChildren(...risks.map(risk => {
+    const card = document.createElement("article");
+    card.className = `mission-risk mission-risk--${risk.state}`;
+    const heading = document.createElement("strong");
+    heading.textContent = risk.label;
+    const badge = document.createElement("span");
+    badge.textContent = riskLabels[risk.state] || risk.state;
+    const value = document.createElement("p");
+    value.textContent = risk.value == null ? "暂无信号" : `${Number(risk.value).toFixed(3)} / 1.000`;
+    const threshold = document.createElement("small");
+    threshold.textContent = `预警 ${risk.threshold.warning} · 保护 ${risk.threshold.protection}`;
+    card.append(heading, badge, value, threshold);
+    return card;
+  }));
 }
 
 function eventSignature(event) {
@@ -425,7 +451,8 @@ function renderEventItem(event) {
 }
 
 function renderEvents(snapshot, deviceId) {
-  const events = snapshot.events.filter(event => event.device_id === deviceId);
+  const events = snapshot.events.filter(event => replayEventId ? event.event_id === replayEventId :
+    event.device_id === deviceId || event.storage);
   const key = `${snapshot.run_id}/${deviceId}/${events.length}/${events.map(eventSignature).join("||")}`;
   if (key === eventKey) return;
   eventKey = key;
@@ -455,7 +482,16 @@ function renderReplay(device) {
   if (!event) return;
   element("replay-time").textContent = `${event.time_seconds.toFixed(1)} 演示秒`;
   element("replay-title").textContent = event.source ? `${event.actor} · ${eventSources[event.source]}` : event.actor;
-  element("replay-detail").textContent = event.event;
+  const operation = event.operation;
+  const pulse = event.snapshot?.frc_pulse;
+  const signal = operation?.signal;
+  const grid = operation?.grid;
+  element("replay-detail").textContent = [
+    event.event, event.event_id && `事件 ${event.event_id}`,
+    pulse && `${pulse.elapsed_ms.toFixed(1)} 仿真 ms`,
+    signal && `${signal.risk_id} = ${signal.value}（保护阈值 ${signal.threshold.protection}）`,
+    grid && `库存补供 ${grid.storage_discharge_mw.toFixed(3)} MW · 剩余缺口 ${grid.shortfall_mw.toFixed(3)} MW`,
+  ].filter(Boolean).join(" · ");
   const range = element("replay-range");
   range.max = recordedEvents.length - 1;
   range.value = replayIndex;
@@ -512,6 +548,7 @@ function showView() {
 }
 
 function selectDevice(id) {
+  replayEventId = null;
   if (selected !== id) seek(0);
   selected = id;
   updateUrl();
@@ -564,14 +601,16 @@ function render(snapshot, busy) {
   summary.textContent = `${phases[phase]} · ${statusLabels[plasma.status]}`;
   summary.closest(".plasma").classList.toggle("protecting", plasma.status === "protecting");
   renderParameters(element("plasma-parameters"), plasma.parameters);
+  renderRisks(frame);
   renderChildren(plasma.children);
   for (const entry of snapshot.devices) {
     const { button, status } = deviceButtons.get(entry.device.id);
     if (entry.device.id === selected) button.setAttribute("aria-current", "true");
     else button.removeAttribute("aria-current");
     const protection = entry.plasma.status === "protecting";
-    status.textContent = protection ? "保护" : entry.tearing_warning ? "预警" : phases[entry.phase];
-    status.classList.toggle("warning", protection || entry.tearing_warning);
+    const warning = entry.tearing_warning || entry.risk_summary?.state === "warning";
+    status.textContent = protection ? "保护/暂停" : warning ? "预警" : phases[entry.phase];
+    status.classList.toggle("warning", protection || warning);
   }
   const previousEventKey = eventKey;
   renderEvents(snapshot, selected);
@@ -580,7 +619,7 @@ function render(snapshot, busy) {
     if (view === "replay") renderReplay(device);
   }
 
-  const activeTokamak = snapshot.active && device.type === "tokamak";
+  const activeTokamak = snapshot.active && snapshot.scenario !== "device_monitoring" && device.type === "tokamak";
   const manual = activeTokamak && snapshot.scenario === "manual" && !snapshot.protection_used;
   element("fault-controls").hidden = !manual;
   severity.options[0].disabled = frame.tearing_warning;
@@ -590,7 +629,9 @@ function render(snapshot, busy) {
   const hint = element("fault-hint");
   hint.hidden = !activeTokamak;
   if (snapshot.scenario === "auto_tearing_mode") {
-    hint.textContent = "托卡马克 01 进入平顶后，Agent 根据 Mock 信号自动预警和保护。";
+    hint.textContent = snapshot.decision_fallback ? `本轮已回退至 Mock：${snapshot.decision_fallback}` :
+      snapshot.decision_mode === "live" ? "托卡马克 01 进入平顶后，DeepSeek 根据模拟信号和遥测判定。" :
+      "托卡马克 01 进入平顶后，Agent 根据模拟信号自动研判。";
   } else if (snapshot.protection_used) {
     hint.textContent = "本轮保护已触发。重新启动演示可再测试一次。";
   } else if (frame.tearing_warning) {
@@ -1130,6 +1171,13 @@ async function runAiAnalysis() {
   renderAiActionState();
   announceAi("正在运行系统管理 Agent 分析，请稍候。");
   try {
+    if (latest?.scenario === "device_monitoring") {
+      await postOperation(demoDeviceUrl(latest.run_id, selected, "analysis"), {});
+      await refreshReviews();
+      element("mission-decisions").scrollIntoView();
+      announceAi("已提交分析，方案将在待人工决策区显示。");
+      return;
+    }
     const body = buildAnalyzeBody({
       deviceId: selected,
       runId: latest?.run_id,
@@ -1232,10 +1280,28 @@ function startAiConsole() {
 }
 
 if (typeof document !== "undefined") {
+refreshReviews = mountReviews({
+  openReplay(review) {
+    if (!latest) return;
+    selectDevice(review.device_id);
+    replayEventId = review.event_id;
+    renderEvents(latest, review.device_id);
+    seek(0);
+    view = "replay";
+    updateUrl();
+    showView();
+    window.scrollTo(0, 0);
+  },
+});
 selector.addEventListener("change", () => selectDevice(selector.value));
 for (const button of document.querySelectorAll("[data-view]")) {
   button.addEventListener("click", () => {
     stopReplay();
+    if (replayEventId) {
+      replayEventId = null;
+      replayIndex = 0;
+      if (latest) renderEvents(latest, selected);
+    }
     view = button.dataset.view;
     updateUrl();
     showView();

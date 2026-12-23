@@ -1374,7 +1374,7 @@ class PolicyDecisionTest(AITestCase):
         before = demo.frame_at(run, monotonic(), observe_mock=False)
         self.assertEqual(before["risk"]["state"], "warning")
         before_generation = before["grid"]["generation_mw"]
-        before_shortfall = before["grid"]["shortfall_mw"]
+        before_deficit = before["grid"]["generation_deficit_mw"]
 
         run.mock_signal = 0.75
         run.mock_threshold_since = monotonic() - 2.0
@@ -1410,7 +1410,8 @@ class PolicyDecisionTest(AITestCase):
         self.assertIsNotNone(after["risk"]["fault_time_seconds"])
         self.assertIn("撕裂模保护降功率", after["risk"]["summary"])
         self.assertLess(after["grid"]["generation_mw"], before_generation)
-        self.assertGreater(after["grid"]["shortfall_mw"], before_shortfall)
+        self.assertGreater(after["grid"]["generation_deficit_mw"], before_deficit)
+        self.assertGreater(after["grid"]["storage"]["discharge_mw"], 0.0)
         self.assertEqual(demo.read_demo()["risk"]["event_id"], warn_id)
         supply = demo.read_supply()
         self.assertEqual(supply["risk"]["state"], "protection")
@@ -2513,6 +2514,22 @@ class OrchestratorModelPathTest(AITestCase):
         self.assertEqual(system_event["ai"]["source"], "fallback")
         self.assertEqual(system_event["ai"]["decision"], "warn")
         self.assertEqual(system_event["ai"]["policy_status"], "applied")
+
+    def test_explicit_live_scene_accepts_model_observe_above_warning_threshold(self) -> None:
+        self.live_env()
+        run = self.start_demo(scenario="auto_tearing_mode", signal=0.4)
+        run.decision_mode = "live"
+        run.ai_auto_defer = True
+        run.ai_auto_deadline = monotonic() + 60
+        fake = FakeProvider([{
+            "kind": "final", "decision": "observe", "confidence": 0.9, "reason": "继续观察信号",
+        }])
+        result = self.run_with_fake(fake, run_id=run.id, trigger="auto")
+
+        self.assertEqual(result.source, "model")
+        self.assertEqual(result.decision, "observe")
+        self.assertIsNone(run.tearing_mode)
+        self.assertTrue(run.ai_auto_defer)
 
     def test_auto_guard_clamps_model_protect_down_to_warn(self) -> None:
         self.live_env()

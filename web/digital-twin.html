@@ -24,6 +24,7 @@
     </div>
   </header>
   <main class="shell">
+    <p id="decision-notice" class="decision-notice" role="status" hidden><a href="/mission#mission-decisions"></a></p>
     <div class="module-title"><h1 id="page-title">聚变装置数字孪生</h1></div>
     <div class="intro" id="device-intro" hidden>
       <span id="device-description"></span>
@@ -60,6 +61,27 @@
     <p class="model-note model-assumptions" id="model-assumptions" hidden>模型假设 · 本系统模拟假想聚变电站。工况和功率为模型估算，毛电功率采用 35% 的假定热电转换效率。实验装置的放电时长、产生聚变反应的时长与并网发电时长分别定义。</p>
     <p class="model-note model-assumptions" id="system-demo-device" hidden><span id="system-demo-device-state"></span></p>
     <p class="model-note" id="device-interface" hidden>装置接口 <a id="device-state-link">当前状态 JSON</a><a id="device-stream-link" target="_blank" rel="noopener">实时状态流 SSE</a><a id="device-agent-link">AI Mission 装置监控</a></p>
+    <section class="panel pulse-panel" id="device-operations" aria-labelledby="device-operations-title" hidden>
+      <div class="panel-header"><h2 id="device-operations-title">工况与异常注入</h2><span id="device-operation-phase" class="units"></span></div>
+      <div class="operation-controls">
+        <label id="frc-mode-control" hidden>FRC 工况
+          <select id="frc-mode"><option value="pulse">脉冲</option><option value="steady">稳态</option></select>
+        </label>
+        <label>异常类型<select id="instability-type"></select></label>
+        <label>信号等级<select id="instability-severity"><option value="warning">轻度预警</option><option value="protection">严重异常</option></select></label>
+        <button id="inject-instability" type="button" disabled>注入异常</button>
+      </div>
+      <div id="frc-pulse-status" hidden>
+        <ol class="frc-stages" aria-label="FRC 脉冲阶段">
+          <li data-phase="frc_formation">形成</li><li data-phase="frc_compression">压缩</li>
+          <li data-phase="frc_sustain">短时维持</li><li data-phase="frc_decay">衰减</li>
+        </ol>
+        <p id="frc-pulse-reading" class="model-note"></p>
+      </div>
+      <p id="device-operation-hint" class="model-note"></p>
+      <p id="device-operation-status" class="model-note" role="status"></p>
+      <a id="device-review-link" href="/mission#mission-decisions" hidden>查看这次异常的方案</a>
+    </section>
     <section class="panel pulse-panel" id="pulse-panel" aria-labelledby="pulse-title" hidden>
       <div class="panel-header">
         <h2 id="pulse-title">托卡马克脉冲</h2>
@@ -171,6 +193,11 @@
         <tbody id="parameter-values"></tbody>
       </table>
       <p class="model-note">温度、密度和示例电子热扩散系数 χₑ 随<span id="flux-label"></span>分布。改参会更新剖面与输出，磁面沿用静态平衡样例。<a id="equilibrium-source"></a><a id="equilibrium-scale-source" hidden></a></p>
+    </section>
+    <section class="panel risk-panel" id="risk-panel" aria-labelledby="risk-title" hidden>
+      <div class="panel-header"><h2 id="risk-title">装置风险与阈值</h2><span class="units" id="risk-summary"></span></div>
+      <p class="model-note">以下为当前数字孪生的演示阈值。Agent 读取同一组风险值、阈值和证据。</p>
+      <div class="risk-grid" id="risk-list"></div>
     </section>
   </main>
 </body>

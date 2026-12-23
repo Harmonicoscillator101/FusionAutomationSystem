@@ -68,6 +68,22 @@ canvas { width: 100%; height: clamp(310px, 40vw, 480px); display: block; backgro
 .dot { color: var(--ink); }
 .xmark { color: var(--amber); font-weight: bold; }
 .operating-panel { margin-top: 1rem; }
+.risk-panel { margin-top: 1rem; }
+.operation-controls, .frc-stages { display: flex; flex-wrap: wrap; gap: .65rem; align-items: end; }
+.operation-controls label { display: grid; gap: .2rem; }
+.frc-stages { list-style: none; padding: 0; }
+.frc-stages li { padding: .3rem .65rem; border: 1px solid var(--line); }
+.frc-stages [aria-current] { color: var(--cream); background: var(--accent); border-color: var(--accent); }
+.risk-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: .7rem; }
+.risk-card { padding: .75rem; border: 1px solid var(--line); border-left: 3px solid var(--line-2); background: var(--panel-2); }
+.risk-card--watch { border-left-color: var(--amber); }
+.risk-card--warning, .risk-card--protection { border-left-color: var(--red); }
+.risk-card-heading { display: flex; justify-content: space-between; gap: .5rem; align-items: center; }
+.risk-badge { color: var(--muted); font-size: .75rem; }
+.risk-card--watch .risk-badge { color: var(--amber); }
+.risk-card--warning .risk-badge, .risk-card--protection .risk-badge { color: var(--red); font-weight: 700; }
+.risk-value { margin: .65rem 0 .25rem; font-size: 1.1rem; font-weight: 750; font-variant-numeric: tabular-nums; }
+.risk-threshold, .risk-card small { display: block; margin: .2rem 0 0; color: var(--muted); font-size: .75rem; }
 .model-assumptions { margin-bottom: 1rem; border-left: 2px solid var(--line-2); background: var(--panel); }
 .pulse-panel { margin-bottom: 1rem; }
 .pulse-metrics {

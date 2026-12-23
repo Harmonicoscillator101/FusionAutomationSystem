@@ -14,7 +14,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
-from .plasma import EQUILIBRIUM_FILES, STATIC, PlasmaInputs, calculate_outputs, equilibrium_volumes
+from .frc_pulse import FrcPulse
+from .plasma import EQUILIBRIUM_FILES, STATIC, PlasmaInputs, PlasmaPoint, calculate_outputs, equilibrium_volumes
+from .risks import definitions_for, evaluate_risks, summarize
 from .tokamak_pulse import TokamakPulse, idle_state
 
 
@@ -108,6 +110,10 @@ class DeviceState:
     revision: int = 0
     updated_at: str = field(default_factory=utc_timestamp)
     pulse: TokamakPulse | None = None
+    frc_pulse: FrcPulse | None = None
+    frc_mode: Literal["steady", "pulse"] = "steady"
+    held: bool = False
+    injected_risk: dict | None = None
     demo_run_id: str | None = None
     demo_cycle: int = 0
     demo_fault: bool = False
@@ -174,8 +180,19 @@ def snapshot(device, state: DeviceState, now: float):
             pulse.update(can_start=False, can_stop=False)
         result["pulse"] = pulse
         phase_for_aux = pulse.get("phase", "idle")
+    elif device["type"] == "frc" and state.frc_mode == "pulse":
+        outputs, frc_pulse = state.frc_pulse.observe(now, volumes) if state.frc_pulse else (
+            calculate_outputs(PlasmaPoint(state.inputs.fuel, 1, 1, 0), volumes), None,
+        )
+        result["frc_pulse"] = frc_pulse
+        phase_for_aux = frc_pulse["phase"] if frc_pulse else "idle"
     else:
         outputs = calculate_outputs(state.inputs, volumes)
+    if device["type"] == "frc":
+        result["frc_mode"] = state.frc_mode
+    if state.held and phase_for_aux == "steady":
+        outputs = {**outputs, "gross_electric_mwe": 0.0, "electric_efficiency": 0.0}
+        phase_for_aux = "protected"
     if external_active:
         # 外部故障期间装置不出力：只把电功率相关字段压到 0，聚变功率等仍保留供回放核对
         outputs = dict(outputs)
@@ -195,6 +212,15 @@ def snapshot(device, state: DeviceState, now: float):
     outputs["net_electric_mwe"] = round(outputs["gross_electric_mwe"] - auxiliary_mw, 4)
     outputs["recirc_fraction"] = round(recirc_fraction, 4)
     result["outputs"] = outputs
+    actual = (result.get("pulse") or result.get("frc_pulse") or {}).get("actual_inputs", result["inputs"])
+    result.update(phase=phase_for_aux, actual_inputs=actual, held=state.held, instability=state.injected_risk)
+    result["risks"] = evaluate_risks(result)
+    if state.injected_risk:
+        for risk in result["risks"]:
+            if risk["risk_id"] == state.injected_risk["risk_id"]:
+                risk.update(state.injected_risk, source="injected")
+                break
+    result["risk_summary"] = summarize(result["risks"])
     if state.demo_run_id or external_active:
         result["demo"] = {
             "run_id": state.demo_run_id,
@@ -353,7 +379,7 @@ def delete_device(device_id: str):
 def telemetry_device(device, state: DeviceState, now: float, sampled_at: str):
     frame = snapshot(device, state, now)
     pulse = frame.pop("pulse", None)
-    phase = pulse["phase"] if pulse else "steady"
+    phase = frame["phase"]
     if frame.get("energy_fault"):
         phase = "protected"
     return {
@@ -361,7 +387,6 @@ def telemetry_device(device, state: DeviceState, now: float, sampled_at: str):
         "sampled_at": sampled_at,
         "time_basis": "demo_seconds",
         "phase": "protected" if state.demo_fault and phase == "complete" else phase,
-        "actual_inputs": pulse["actual_inputs"] if pulse else frame["inputs"],
         "pulse": {key: value for key, value in pulse.items() if key != "power_history"} if pulse else None,
     }
 
@@ -409,6 +434,19 @@ def read_telemetry():
 @router.get("/telemetry/stream")
 async def stream_telemetry(request: Request):
     return telemetry_stream(request, None)
+
+
+@router.get("/risk-definitions")
+def read_risk_definitions(device_type: DeviceType | None = None):
+    return {"threshold_class": "demo", "risks": definitions_for(device_type)}
+
+
+@router.get("/devices/{device_id}/risks")
+def read_device_risks(device_id: str):
+    with state_lock:
+        device = get_ready_device(device_id)
+        frame = telemetry_device(device, current_state(device), monotonic(), utc_timestamp())
+        return {"device_id": device_id, "sampled_at": frame["sampled_at"], "summary": frame["risk_summary"], "risks": frame["risks"]}
 
 
 @router.get("/devices/{device_id}")

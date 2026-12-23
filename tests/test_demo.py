@@ -122,9 +122,46 @@ class DemoFlowTest(unittest.TestCase):
         self.assertEqual(protected["risk"]["event_id"], warning["risk"]["event_id"])
         after = demo.frame_at(run, run.started + 18.5)
         self.assertLess(after["grid"]["generation_mw"], warning["grid"]["generation_mw"])
-        self.assertGreater(after["grid"]["shortfall_mw"], warning["grid"]["shortfall_mw"])
-        self.assertEqual(after["events"][-1]["source"], "agent")
-        self.assertEqual(after["events"][-1]["snapshot"]["net_electric_mwe"], 0)
+        self.assertGreater(after["grid"]["generation_deficit_mw"], warning["grid"]["generation_deficit_mw"])
+        self.assertEqual(after["grid"]["shortfall_mw"], 0)
+        self.assertGreater(after["grid"]["storage"]["discharge_mw"], 0)
+        device_event = next(event for event in reversed(after["events"]) if event["device_id"] == demo.FAULT_DEVICE)
+        self.assertEqual(device_event["source"], "agent")
+        self.assertEqual(device_event["snapshot"]["net_electric_mwe"], 0)
+
+    def test_storage_dispatch_depletes_warns_and_recovers_on_demo_clock(self) -> None:
+        with patch.object(demo, "monotonic", return_value=100):
+            start = demo.start_demo(demo.DemoStartSettings(demand_mw=6))
+        run = demo.run
+        first = start["grid"]["storage"]
+        self.assertGreater(first["discharge_mw"], 0)
+        self.assertEqual(demo.read_storage()["energy_mwh"], first["energy_mwh"])
+        self.assertEqual(demo.read_supply()["storage"], first)
+
+        def sample(seconds, generation):
+            return demo.frame_at(run, run.started + seconds, readings=[{"net_mwe": generation, "gross_mwe": generation}])
+
+        low = sample(17, 5.0)
+        self.assertEqual(low["grid"]["storage"]["status"], "low")
+        self.assertEqual(low["grid"]["shortfall_mw"], 0)
+        self.assertTrue(any("库存不足" in event["event"] for event in low["events"]))
+        empty = sample(23, 5.0)
+        self.assertEqual(empty["grid"]["storage"]["status"], "empty")
+        self.assertEqual(empty["grid"]["shortfall_mw"], 1)
+        self.assertEqual(sample(23, 5.0)["events"], empty["events"])
+
+        charging = sample(24, 6.5)["grid"]["storage"]
+        self.assertEqual(charging["fusion_charge_mw"], 0.5)
+        self.assertGreater(charging["recovery_mw"], 0)
+        recovered = sample(32, 6.0)
+        self.assertEqual(recovered["grid"]["storage"]["status"], "normal")
+        self.assertEqual(recovered["grid"]["storage"]["fusion_charge_mw"], 0)
+        self.assertGreater(recovered["grid"]["storage"]["recovery_mw"], 0)
+        self.assertTrue(any("解除低库存告警" in event["event"] for event in recovered["events"]))
+        full = sample(300, 6.5)["grid"]["storage"]
+        self.assertEqual(full["energy_mwh"], full["capacity_mwh"])
+        self.assertEqual(full["fusion_charge_mw"], 0)
+        self.assertEqual(full["recovery_mw"], 0)
 
     def test_set_demand_manual_stays_fixed_then_preset_updates(self) -> None:
         demo.start_demo()
