@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Fusion Automation System</title>
+  <link rel="icon" type="image/png" href="/static/fas-icon.png">
   <script>
     (() => {
       const [navigation] = performance.getEntriesByType("navigation");
@@ -38,7 +39,7 @@
     <div class="home-intro-inner"><span>Fusion<br>Automation<br>System</span></div>
   </div>
   <header class="site-header">
-    <div class="site-shell site-header-inner">
+    <div class="site-shell site-header-inner site-header-with-guide">
       <a class="site-brand" href="/" aria-label="FAS 首页">FAS</a>
       <nav class="module-nav" aria-label="模块导航">
         <span class="module-nav-label">模块导航</span>
@@ -49,6 +50,7 @@
           <a href="/network">能源网络</a>
         </div>
       </nav>
+      <a class="site-guide-link" href="/guide">使用文档</a>
     </div>
   </header>
   <main class="home-shell">
@@ -74,7 +76,8 @@
       <div class="demand-settings" aria-label="演示运行设置">
         <label for="home-ai-select">Agent 模式<select id="home-ai-select" disabled>
           <option value="mock">Mock</option>
-          <option value="live">真实 AI（DeepSeek）</option>
+          <option value="deepseek">真实 AI（DeepSeek）</option>
+          <option value="openai">真实 AI（OpenAI）</option>
         </select></label>
         <p id="home-ai-mode" class="demo-note" role="status" data-ai-state="default">正在读取 AI 模式</p>
         <p class="demo-note"><a href="/network#demand-control">修改城市用电需求</a></p>

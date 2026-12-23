@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="由数字孪生实时数据驱动的装置 Agent 监控。">
   <title>AI Mission · FAS</title>
+  <link rel="icon" type="image/png" href="/static/fas-icon.png">
   <link rel="stylesheet" href="/static/module-nav.css">
   <link rel="stylesheet" href="/static/mission/styles.css">
   <script type="module" src="/static/mission/device-agents.js"></script>
@@ -64,10 +65,11 @@
           <div class="ai-console-heading">
             <div>
               <h2 id="ai-console-title">系统管理 Agent</h2>
-              <p id="ai-console-subtitle">DeepSeek 观察遥测、解释风险并提出建议；所有处置动作都经过确定性策略层校验，模型不能直接修改装置状态。</p>
+              <p id="ai-console-subtitle">系统管理 Agent 观察遥测并提出建议。处置动作经过策略层校验。</p>
             </div>
             <div class="ai-console-actions" role="group" aria-label="系统管理 Agent 操作">
-              <button id="ai-mode-toggle" class="button" type="button" disabled title="运行时切换 Mock 与真实 DeepSeek 模式；重启服务后以 .env 为准">读取模式中…</button>
+              <button id="ai-mode-toggle" class="button" type="button" disabled title="切换 Mock 与当前真实 AI 服务商">读取模式中…</button>
+              <a class="button" href="/#home-ai-select">选择 AI 服务商</a>
               <button id="run-ai-analysis" class="button button-accent" type="button" aria-describedby="ai-readonly-hint">运行 Agent 分析</button>
               <button id="toggle-takeover" class="button" type="button" aria-describedby="ai-takeover-hint ai-readonly-hint" disabled>人工接管</button>
             </div>

@@ -1,7 +1,6 @@
-"""DeepSeek provider adapter for the FAS AI plugin layer.
+"""Chat Completions adapters for the FAS AI plugin layer.
 
-DeepSeek is the only live model vendor wired into the project.  The adapter
-speaks the OpenAI-compatible chat completions protocol through the official
+The adapters use the Chat Completions protocol through the official
 ``openai`` SDK, translates the orchestrator's neutral message/tool shapes into
 chat completions payloads, and normalises the reply into
 :class:`backend.ai.schemas.ModelResponse`.
@@ -37,7 +36,7 @@ from pydantic import ValidationError
 from .config import AIConfig
 from .schemas import ModelResponse, ToolCall
 
-__all__ = ["DeepSeekProvider", "ModelProvider", "ProviderError", "build_provider"]
+__all__ = ["DeepSeekProvider", "OpenAIProvider", "ModelProvider", "ProviderError", "build_provider"]
 
 
 # Markdown code fence, with an optional language tag such as ```json.
@@ -367,7 +366,7 @@ def _status_code(error: BaseException) -> int | None:
     return candidate if isinstance(candidate, int) else None
 
 
-def _translate_error(error: BaseException) -> ProviderError:
+def _translate_error(error: BaseException, provider: str = "DeepSeek") -> ProviderError:
     """Map an SDK/transport exception to a safe :class:`ProviderError`.
 
     Messages contain only the exception class name and, when available, the
@@ -380,23 +379,23 @@ def _translate_error(error: BaseException) -> ProviderError:
     suffix = f"，status={status}" if status is not None else ""
 
     if isinstance(error, APITimeoutError):
-        return ProviderError(f"DeepSeek 请求超时（{name}）", code="timeout", retryable=True)
+        return ProviderError(f"{provider} 请求超时（{name}）", code="timeout", retryable=True)
     if isinstance(error, RateLimitError):
-        return ProviderError(f"DeepSeek 请求被限流（{name}{suffix}）", code="rate_limit", retryable=True)
+        return ProviderError(f"{provider} 请求被限流（{name}{suffix}）", code="rate_limit", retryable=True)
     if isinstance(error, (AuthenticationError, PermissionDeniedError)):
-        return ProviderError(f"DeepSeek 鉴权失败（{name}{suffix}）", code="auth", retryable=False)
+        return ProviderError(f"{provider} 鉴权失败（{name}{suffix}）", code="auth", retryable=False)
     if isinstance(error, APIConnectionError):
-        return ProviderError(f"无法连接 DeepSeek（{name}）", code="connection", retryable=True)
+        return ProviderError(f"无法连接 {provider}（{name}）", code="connection", retryable=True)
     if isinstance(error, BadRequestError):
-        return ProviderError(f"DeepSeek 请求参数无效（{name}{suffix}）", code="bad_request", retryable=False)
+        return ProviderError(f"{provider} 请求参数无效（{name}{suffix}）", code="bad_request", retryable=False)
     if isinstance(error, APIStatusError):
         retryable = status is None or status >= 500
         return ProviderError(
-            f"DeepSeek 返回错误状态（{name}{suffix}）", code="provider_error", retryable=retryable
+            f"{provider} 返回错误状态（{name}{suffix}）", code="provider_error", retryable=retryable
         )
     if isinstance(error, OpenAIError):
-        return ProviderError(f"DeepSeek SDK 调用失败（{name}）", code="provider_error", retryable=False)
-    return ProviderError(f"DeepSeek 调用失败（{name}）", code="provider_error", retryable=False)
+        return ProviderError(f"{provider} SDK 调用失败（{name}）", code="provider_error", retryable=False)
+    return ProviderError(f"{provider} 调用失败（{name}）", code="provider_error", retryable=False)
 
 
 # ---------------------------------------------------------------------------
@@ -404,8 +403,8 @@ def _translate_error(error: BaseException) -> ProviderError:
 # ---------------------------------------------------------------------------
 
 
-class DeepSeekProvider:
-    """Model provider backed by the DeepSeek OpenAI-compatible API."""
+class ChatCompletionsProvider:
+    provider_label: str
 
     def __init__(self, config: AIConfig, client: Any = None) -> None:
         """Create the provider; ``client`` is injectable for offline tests."""
@@ -413,9 +412,9 @@ class DeepSeekProvider:
         self.config = config
         if client is None:
             if not config.api_key:
-                raise ProviderError("缺少 DeepSeek API key，无法创建客户端", code="auth")
+                raise ProviderError(f"缺少 {self.provider_label} API key，无法创建客户端", code="auth")
             if not config.model:
-                raise ProviderError("缺少 DeepSeek 模型配置", code="bad_request")
+                raise ProviderError(f"缺少 {self.provider_label} 模型配置", code="bad_request")
             try:
                 client = OpenAI(
                     api_key=config.api_key,
@@ -424,13 +423,13 @@ class DeepSeekProvider:
                     max_retries=1,
                 )
             except Exception as error:  # pragma: no cover - SDK init rarely fails
-                raise _translate_error(error) from None
+                raise _translate_error(error, self.provider_label) from None
         self._client = client
 
     # -- public API ---------------------------------------------------------
 
     def respond(self, *, system: str, input: list[dict], tools: list[dict]) -> ModelResponse:
-        """Run one DeepSeek chat-completions turn.
+        """Run one Chat Completions turn.
 
         Returns a tool-call turn (``decision=None`` plus ``tool_calls``) when
         the model asks for tools, otherwise a schema-validated final decision.
@@ -447,7 +446,7 @@ class DeepSeekProvider:
         except Exception as error:
             # ``from None`` keeps raw provider text (and any echoed credentials)
             # out of logs/tracebacks; the mapped message has class + status.
-            raise _translate_error(error) from None
+            raise _translate_error(error, self.provider_label) from None
         return self._parse_completion(completion)
 
     # -- request building ---------------------------------------------------
@@ -471,7 +470,6 @@ class DeepSeekProvider:
         request: dict[str, Any] = {
             "model": self.config.model,
             "messages": messages,
-            "max_tokens": self.config.max_output_tokens,
         }
         formatted_tools = _format_tools(tools)
         if formatted_tools:
@@ -482,7 +480,6 @@ class DeepSeekProvider:
         else:
             # Final decision turn: force a JSON object; no tools may be offered.
             request["response_format"] = {"type": "json_object"}
-        request["extra_body"] = {"thinking": {"type": "disabled"}}
         return request
 
     # -- response parsing ---------------------------------------------------
@@ -562,16 +559,33 @@ class DeepSeekProvider:
         return response
 
 
+class DeepSeekProvider(ChatCompletionsProvider):
+    provider_label = "DeepSeek"
+
+    def _build_request(self, messages, tools):
+        request = super()._build_request(messages, tools)
+        request["max_tokens"] = self.config.max_output_tokens
+        request["extra_body"] = {"thinking": {"type": "disabled"}}
+        return request
+
+
+class OpenAIProvider(ChatCompletionsProvider):
+    provider_label = "OpenAI"
+
+    def _build_request(self, messages, tools):
+        for message in messages:
+            if message["role"] == "tool":
+                message.pop("name", None)
+        request = super()._build_request(messages, tools)
+        request["max_completion_tokens"] = self.config.max_output_tokens
+        if self.config.model == "gpt-5-mini" or self.config.model.startswith("gpt-5-mini-"):
+            request["reasoning_effort"] = "minimal"
+        return request
+
+
 def build_provider(config: AIConfig) -> ModelProvider | None:
-    """Return the live DeepSeek provider, or ``None`` for mock/fallback modes.
-
-    The provider is created only when live mode is both requested and fully
-    configured (mode ``live`` plus an API key and model).  Anything else keeps
-    the deterministic Mock path in charge.
-    """
-
+    """Return the selected live adapter when it is configured."""
     if not (config.live and config.configured):
         return None
-    if config.provider != "deepseek":
-        return None
-    return DeepSeekProvider(config)
+    adapter = {"deepseek": DeepSeekProvider, "openai": OpenAIProvider}.get(config.provider)
+    return adapter(config) if adapter else None

@@ -42,6 +42,12 @@ a { color: var(--accent); }
   letter-spacing: -.04em; text-decoration: none; clip-path: polygon(0 0, 100% 0, 87% 100%, 0 100%);
 }
 .site-header :focus-visible { outline-color: var(--cream); outline-offset: -3px; }
+.site-guide-link {
+  align-self: center; margin-inline-start: auto; padding: .46rem .8rem;
+  border: 1px solid #b78c7a; color: var(--cream); font-size: .86rem; font-weight: 750;
+  text-decoration: none; white-space: nowrap;
+}
+.site-guide-link:hover, .site-guide-link[aria-current="page"] { background: var(--accent); }
 .module-nav { display: flex; align-items: stretch; }
 .module-nav-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .module-nav-links { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0 .25rem; }
@@ -101,4 +107,9 @@ a { color: var(--accent); }
 @media (max-width: 400px) {
   .site-header-inner { flex-wrap: wrap; gap: .25rem; padding-top: .45rem; }
   .module-nav a { padding-inline: .7rem; }
+}
+@media (max-width: 550px) {
+  .site-header-with-guide { display: grid; grid-template-columns: auto 1fr; padding-top: .45rem; }
+  .site-header-with-guide .module-nav { grid-area: 2 / 1 / auto / -1; }
+  .site-guide-link { grid-area: 1 / 2; }
 }

@@ -1,3 +1,7 @@
+export function aiProviderLabel(provider) {
+  return ({ openai: "OpenAI", deepseek: "DeepSeek" })[provider?.toLowerCase()] ?? provider ?? "";
+}
+
 export async function postOperation(url, body) {
   const response = await fetch(url, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),

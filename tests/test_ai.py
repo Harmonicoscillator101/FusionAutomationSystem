@@ -584,8 +584,8 @@ class ConfigTest(unittest.TestCase):
         self.assertIn("FAS_AI_MODE", config.fallback_reason or "")
         self.assertFalse(config.configured)
 
-    def test_only_deepseek_provider_is_accepted(self) -> None:
-        for provider in ("openai", "chatgpt", "anthropic"):
+    def test_unknown_provider_is_rejected(self) -> None:
+        for provider in ("chatgpt", "anthropic"):
             with self.subTest(provider=provider):
                 with self.assertRaises(AIConfigError) as caught:
                     self.load(FAS_AI_MODE="live", FAS_AI_PROVIDER=provider, FAS_AI_API_KEY=DUMMY_KEY)

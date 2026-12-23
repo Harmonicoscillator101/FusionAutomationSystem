@@ -1,7 +1,7 @@
 import { connectDemo } from "./demo-client.js";
 import { phases } from "./device-phases.js";
 import { canvasFrame, path } from "./tokamak/section.js";
-import { postOperation } from "./operations.js";
+import { aiProviderLabel, postOperation } from "./operations.js";
 
 const element = id => document.getElementById(id);
 const controls = {
@@ -20,10 +20,8 @@ function describeHomeAiMode(status) {
   if (!status || typeof status !== "object") return null;
   const mode = status.mode === "live" ? "live" : status.mode === "mock" ? "mock" : "";
   if (!mode) return null;
-  const provider = typeof status.provider === "string" && status.provider.trim()
-    ? (status.provider.trim().toLowerCase() === "deepseek" ? "DeepSeek" : status.provider.trim())
-    : "DeepSeek";
-  const model = typeof status.model === "string" && status.model.trim() ? status.model.trim() : "deepseek-flash";
+  const provider = aiProviderLabel(status.provider);
+  const model = status.model;
   const reason = typeof status.reason === "string" ? status.reason.trim() : "";
   const fallback = Boolean(status.fallback)
     || (status.requested_mode === "live" && mode !== "live")
@@ -57,7 +55,7 @@ function renderHomeAiMode() {
   if (aiModeNote.textContent !== note) aiModeNote.textContent = note;
   aiModeNote.dataset.aiState = fallback ? "fallback" : mode.state;
   aiModeNote.classList.toggle("demo-warning", Boolean(fallback || mode.warning));
-  aiMode.value = aiStatus.mode;
+  aiMode.value = aiStatus.mode === "live" ? aiStatus.provider : "mock";
 }
 
 async function loadHomeAiMode() {
@@ -198,10 +196,12 @@ function render(snapshot, pending) {
 aiMode.addEventListener("change", async () => {
   aiMode.disabled = true;
   try {
-    aiStatus = await postOperation("/api/ai/mode", { mode: aiMode.value });
+    const selection = aiMode.value;
+    aiStatus = await postOperation("/api/ai/mode", selection === "mock"
+      ? { mode: "mock" } : { mode: "live", provider: selection });
     renderHomeAiMode();
   } catch (error) {
-    aiMode.value = aiStatus?.mode ?? "mock";
+    renderHomeAiMode();
     aiModeNote.textContent = error.message;
   } finally {
     aiMode.disabled = false;

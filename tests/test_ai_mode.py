@@ -72,6 +72,27 @@ class RuntimeModeSwitchTest(unittest.TestCase):
                 self.assertIn("分析进行中", str(ctx.exception.detail))
             self.assertIsNone(config.runtime_mode())
 
+    def test_switch_to_openai_uses_openai_settings_and_preserves_deepseek(self) -> None:
+        with patch.dict(os.environ, self._env(FAS_AI_OPENAI_API_KEY="openai-test-key"), clear=True):
+            status = routes.switch_mode(ModeRequest(mode="live", provider="openai"))
+            self.assertEqual((status["provider"], status["model"]), ("openai", "gpt-5-mini"))
+            self.assertNotIn("api_key", status)
+            self.assertEqual(config.get_config().api_key, "openai-test-key")
+            self.assertEqual(config.get_config().base_url, "https://api.openai.com/v1")
+            status = routes.switch_mode(ModeRequest(mode="live", provider="deepseek"))
+            self.assertEqual(status["provider"], "deepseek")
+            self.assertEqual(config.get_config().api_key, "test-key")
+
+    def test_missing_openai_key_keeps_current_provider(self) -> None:
+        with patch.dict(os.environ, self._env(), clear=True):
+            routes.switch_mode(ModeRequest(mode="live", provider="deepseek"))
+            with self.assertRaises(HTTPException) as ctx:
+                routes.switch_mode(ModeRequest(mode="live", provider="openai"))
+            self.assertEqual(ctx.exception.status_code, 409)
+            self.assertIn("FAS_AI_OPENAI_API_KEY", ctx.exception.detail)
+            self.assertEqual(routes.read_status()["provider"], "deepseek")
+            self.assertTrue(routes.read_status()["live"])
+
     def test_default_env_mode_is_restored_after_reset(self) -> None:
         with patch.dict(os.environ, self._env(FAS_AI_MODE="live"), clear=False):
             self.assertTrue(config.get_config().live)

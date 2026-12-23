@@ -364,3 +364,4 @@ class ModeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     mode: Literal["mock", "live"]
+    provider: Literal["deepseek", "openai"] | None = None

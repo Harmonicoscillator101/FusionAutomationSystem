@@ -1,6 +1,6 @@
 import { connectDemo } from "../demo-client.js";
 import { phases } from "../device-phases.js";
-import { demoDeviceUrl, postOperation } from "../operations.js";
+import { aiProviderLabel, demoDeviceUrl, postOperation } from "../operations.js";
 import { mountReviews } from "./reviews.js";
 import { mountFrcTimeline } from "./frc-timeline.js";
 
@@ -120,7 +120,7 @@ export function sourceLabel(value) {
 export function providerLabel(value) {
   const key = asText(value);
   if (!key) return "DeepSeek";
-  return key.toLowerCase() === "deepseek" ? "DeepSeek" : key;
+  return aiProviderLabel(key);
 }
 
 export function policyStatusLabel(value) {
@@ -642,7 +642,7 @@ function render(snapshot, busy) {
   hint.hidden = !activeTokamak;
   if (snapshot.scenario === "auto_tearing_mode") {
     hint.textContent = snapshot.decision_fallback ? `本轮已回退至 Mock：${snapshot.decision_fallback}` :
-      snapshot.decision_mode === "live" ? "托卡马克 01 进入平顶后，DeepSeek 根据模拟信号和遥测判定。" :
+      snapshot.decision_mode === "live" ? "托卡马克 01 进入平顶后，真实模型根据模拟信号和遥测判定。" :
       "托卡马克 01 进入平顶后，Agent 根据模拟信号自动研判。";
   } else if (snapshot.protection_used) {
     hint.textContent = "本轮保护已触发。重新启动演示可再测试一次。";
@@ -789,7 +789,7 @@ function renderAiStatus() {
   const fallbackRow = element("ai-fallback-row");
   const fallbackReason = element("ai-fallback-reason");
   if (!status) {
-    subtitle.textContent = "DeepSeek 观察遥测、解释风险并提出建议；所有处置动作都经过确定性策略层校验，模型不能直接修改装置状态。";
+    subtitle.textContent = "系统管理 Agent 观察遥测并提出建议。处置动作经过策略层校验。";
     modeValue.textContent = aiStatusFailed ? "无法读取" : "读取中…";
     modeValue.dataset.state = aiStatusFailed ? "error" : "loading";
     modelValue.textContent = "—";
@@ -804,7 +804,7 @@ function renderAiStatus() {
   const modeInfo = describeAiMode(status);
   const availability = describeAiAvailability(status);
   subtitle.textContent = modeInfo.state === "live"
-    ? "DeepSeek 观察遥测、解释风险并提出建议；所有处置动作都经过确定性策略层校验，模型不能直接修改装置状态。"
+    ? `${providerLabel(status.provider)} 根据遥测提出建议。处置动作经过策略层校验。`
     : modeInfo.state === "fallback"
       ? "真实模型不可用，已回退到确定性 Mock 规则；所有处置动作仍经过策略层校验。"
       : "当前使用确定性 Mock 规则；所有处置动作仍经过策略层校验。";
@@ -858,7 +858,7 @@ function renderAiActionState() {
     modeButton.setAttribute("aria-busy", aiModeBusy ? "true" : "false");
     modeButton.title = live
       ? "运行时切换回确定性 Mock 规则；自动场景会重新由 Mock 阈值管理。重启服务后以 .env 为准。"
-      : "运行时切换到真实 DeepSeek 模式；需要后端已配置可用的 API key。重启服务后以 .env 为准。";
+      : `切换到 ${providerLabel(aiStatus?.provider)} 模式。请先在后端配置对应密钥。`;
   }
   runButton.disabled = running;
   runButton.textContent = aiAnalyzing ? "分析中…" : statusBusy ? "自动分析中…" : "运行 Agent 分析";

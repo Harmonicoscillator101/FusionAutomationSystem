@@ -46,24 +46,11 @@ FAS_AI_MAX_OUTPUT_TOKENS=1200
 ```text
 FAS_AI_MODE=live
 FAS_AI_PROVIDER=openai
-FAS_AI_MODEL=<部署时选定的 OpenAI 模型>
-FAS_AI_API_KEY=<OpenAI API key>
-FAS_AI_BASE_URL=https://api.openai.com/v1
+FAS_AI_OPENAI_MODEL=gpt-5-mini
+FAS_AI_OPENAI_API_KEY=<OpenAI API key>
 ```
 
-OpenAI provider 使用官方 Python SDK 的 Responses API。系统提示词、遥测快照和工具定义放在后端。
-
-```python
-from openai import OpenAI
-
-client = OpenAI(api_key=os.environ["FAS_AI_API_KEY"])
-response = client.responses.create(
-    model=os.environ["FAS_AI_MODEL"],
-    instructions=system_prompt,
-    input=messages,
-    tools=tool_definitions,
-)
-```
+OpenAI 适配器通过官方 Python SDK 调用 Chat Completions API，默认地址为 `https://api.openai.com/v1`。系统提示词、遥测快照和工具定义由后端传入。
 
 ### DeepSeek
 
@@ -213,9 +200,9 @@ Coordinator Agent
 
 验收标准是：同一个 `event_id` 可以在数字孪生、AI Mission 和城市供电图中追踪，OpenAI 与 DeepSeek 可以通过配置切换，模型不可用时 Mock 演示仍然完成。
 
-## 实现状态（2026-12-21）
+## 实现状态
 
-本仓库已按上述方案接入真实 DeepSeek，作为 FAS 的系统管理 Agent。根据当前项目范围，**只接入 DeepSeek，OpenAI/ChatGPT 适配暂不实现**；上文的 OpenAI 示例保留为后续扩展参考。
+FAS 的系统管理 Agent 支持 DeepSeek 和 OpenAI，首页提供运行时切换。
 
 已落地：
 
@@ -225,9 +212,9 @@ Coordinator Agent
 - 工具白名单：`read_device_telemetry`、`read_all_telemetry`、`read_device_agent`、`read_city_supply`、`propose_protection`、`trigger_tearing_warning`、`trigger_tearing_protection`、`record_agent_event`。触发类工具只登记提案。
 - 确定性策略层：`policy.py` 在数字孪生锁内复核装置类型、平顶阶段、当前事件、本轮保护、置信度、自动场景阈值和人工接管；只有通过后才调用既有撕裂模事件接口。
 - 自动场景：`FAS_AI_AUTO=true` 时由后台 Supervisor 调用真实 Agent；`FAS_AI_POLICY_GUARD=true` 会把自动场景动作限制在 0.35 / 0.70 阈值内，模型不可用时立即回到 Mock 阈值完成演示。
-- AI Mission 与首页：显示 Mock / DeepSeek 模式、模型、回退原因、最近分析、子 Agent 证据、工具调用、策略结果和审计；支持“运行 Agent 分析”和“人工接管”。
+- AI Mission 与首页显示 Mock、DeepSeek 或 OpenAI，以及当前模型和回退原因。AI Mission 提供分析、策略结果、审计和人工接管。
 - 接口：`GET /api/ai/status`、`POST /api/ai/analyze`、`GET /api/ai/runs`、`POST /api/ai/takeover`。
-- 网页内模式切换：`POST /api/ai/mode` 可在当前服务进程内切换 Mock / live（需已配置 key）；重启服务后回到 `.env` 的默认模式。AI Mission 控制台提供“启动真实 AI 模式 / 切回 Mock 模式”按钮。
+- `POST /api/ai/mode` 接受 `mode` 和可选的 `provider`，切换只在当前服务进程内生效。配置 `FAS_AI_OPENAI_API_KEY` 与 `FAS_AI_DEEPSEEK_API_KEY` 后可在首页切换两个服务商。
 - 审计：`.fas-ai-audit.jsonl`（已忽略），只记录分析结果与策略结论，不记录 API key。
 
 说明：自动场景的阈值安全网会在模型决策低于阈值要求时回退到 Mock 并完成预警/保护；手动场景则由模型依据遥测与子 Agent 证据决策，策略层仍执行装置类型、平顶、事件与置信度校验。`FAS_AI_POLICY_GUARD=false` 可关闭自动场景阈值安全网（不建议在演示中关闭）。

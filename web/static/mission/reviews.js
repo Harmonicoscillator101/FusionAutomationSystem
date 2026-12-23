@@ -1,7 +1,7 @@
-import { postOperation, readReviews } from "../operations.js";
+import { aiProviderLabel, postOperation, readReviews } from "../operations.js";
 
 const states = { analyzing: "准备方案", pending: "待决策", decided: "已决定", rejected: "已驳回", superseded: "已被新需求替代", expired: "已过期" };
-const sources = { mock: "规则建议", model: "DeepSeek 已补充", fallback: "规则回退" };
+const sources = { mock: "规则建议", fallback: "规则回退" };
 const pending = review => ["analyzing", "pending"].includes(review.status);
 const mw = value => `${Number(value).toFixed(3)} MW`;
 
@@ -29,7 +29,9 @@ export function mountReviews({ openReplay }) {
     const title = document.createElement("h3");
     title.textContent = review.title;
     const meta = document.createElement("small");
-    meta.textContent = [states[review.status], sources[review.source],
+    const provider = aiProviderLabel(review.model_provider) || "真实 AI";
+    const source = review.source === "model" ? `${provider} 已补充` : sources[review.source];
+    meta.textContent = [states[review.status], source,
       review.version > 1 && `方案第 ${review.version} 版`, review.event_id].filter(Boolean).join(" · ");
     section.append(title, meta);
     const lines = [];
@@ -45,9 +47,9 @@ export function mountReviews({ openReplay }) {
     if (review.pulse_result) lines.push(`结束时刻 ${review.pulse_result.duration_ms.toFixed(1)} 仿真 ms · 净出力 ${mw(review.pulse_result.net_after_mw)}`);
     if (review.reason) lines.push(review.reason);
     if (["queued", "running"].includes(review.model_status) && review.status === "pending") {
-      lines.push("DeepSeek 分析进行中，可先选择处置。");
+      lines.push(`${provider}分析等待结果，可先选择处置。`);
     }
-    if (review.model_reason) lines.push(`DeepSeek · ${review.model_reason}`);
+    if (review.model_reason) lines.push(`[${[provider, review.model_name].filter(Boolean).join(" · ")}] ${review.model_reason}`);
     if (review.fallback_reason) lines.push(review.fallback_reason);
     if (review.expired_reason) lines.push(review.expired_reason);
     const approved = review.options.find(option => option.id === review.selected_action);
@@ -66,7 +68,7 @@ export function mountReviews({ openReplay }) {
         const recommended = option.id === (review.model_action || review.recommended_action);
         button.className = recommended ? "button button-accent" : "button";
         button.dataset.action = option.id;
-        button.textContent = recommended ? `批准${review.model_action ? " DeepSeek" : "规则"}建议 · ${option.label}` : option.label;
+        button.textContent = recommended ? `批准${review.model_action ? ` ${provider} ` : "规则"}建议 · ${option.label}` : option.label;
         button.disabled = busy;
         button.addEventListener("click", () => decide(review, option));
         actions.append(button);

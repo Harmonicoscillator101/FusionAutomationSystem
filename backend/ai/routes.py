@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException
 
 from .. import demo, digital_twin
 from .audit import audit_log
-from .config import AIConfigError, get_config, reset_runtime_mode, set_runtime_mode
+from .config import AIConfigError, get_config, set_runtime_mode
 from .orchestrator import AnalysisBusy, is_busy, run_analysis
 from .schemas import AnalyzeRequest, ModeRequest, TakeoverRequest
 
@@ -65,24 +65,16 @@ def analyze(request: AnalyzeRequest | None = None):
 
 @router.post("/mode")
 def switch_mode(request: ModeRequest):
-    """Switch Mock / real DeepSeek for the running process.
-
-    ``.env`` remains the default on restart.  If live mode cannot be armed
-    (for example because no API key is configured), the switch is rolled back
-    to Mock and the browser receives the safe reason.
-    """
+    """Switch mode or provider for the running process."""
 
     if is_busy():
         raise HTTPException(409, "Agent 分析进行中，请等待当前分析结束后再切换模式。")
     try:
-        config = set_runtime_mode(request.mode)
+        config = set_runtime_mode(request.mode, request.provider)
     except AIConfigError as error:
         raise HTTPException(422, str(error)) from error
     if request.mode == "live" and not config.live:
         reason = config.fallback_reason or "真实模型不可用，已回退到 Mock。"
-        # Do not leave the process stuck in a requested-live fallback state;
-        # the user can retry after fixing the backend configuration.
-        reset_runtime_mode()
         raise HTTPException(409, reason)
     return read_status()
 

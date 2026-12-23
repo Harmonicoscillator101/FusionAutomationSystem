@@ -15,22 +15,21 @@ from typing import Literal, Mapping
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ENV_FILE = PROJECT_ROOT / ".env"
 Mode = Literal["mock", "live"]
-# The current live integration is DeepSeek (the model behind this Agent).  The
-# provider layer is an interface so another vendor can be added later without
-# changing the orchestrator, tools or policy code.
-ProviderName = Literal["deepseek"]
+ProviderName = Literal["deepseek", "openai"]
 
 DEFAULT_PROVIDER: ProviderName = "deepseek"
 DEFAULT_MODELS: dict[ProviderName, str] = {
     "deepseek": "deepseek-flash",
+    "openai": "gpt-5-mini",
 }
 DEFAULT_BASE_URLS: dict[ProviderName, str] = {
     "deepseek": "https://api.deepseek.com",
+    "openai": "https://api.openai.com/v1",
 }
 
 # Runtime override selected from the web UI.  It is deliberately in-memory:
 # a restart falls back to the .env / OS environment configuration.
-_runtime_mode: Mode | None = None
+_runtime_selection: tuple[Mode, ProviderName | None] | None = None
 
 
 class AIConfigError(ValueError):
@@ -200,7 +199,9 @@ def _parse_int(values: Mapping[str, str], name: str, default: int, low: int, hig
     return parsed
 
 
-def load_config(env: Mapping[str, str] | None = None) -> AIConfig:
+def load_config(
+    env: Mapping[str, str] | None = None, *, selection: tuple[Mode, ProviderName | None] | None = None,
+) -> AIConfig:
     """Load configuration; invalid explicit values raise :class:`AIConfigError`.
 
     A live request without an API key is not an exception: it degrades to mock
@@ -208,23 +209,26 @@ def load_config(env: Mapping[str, str] | None = None) -> AIConfig:
     """
 
     values, env_file = _resolved_env(env)
-    raw_mode = (values.get("FAS_AI_MODE") or "mock").strip().lower()
+    raw_mode = selection[0] if selection else (values.get("FAS_AI_MODE") or "mock").strip().lower()
     if raw_mode not in {"mock", "live"}:
         raise AIConfigError("FAS_AI_MODE 必须是 mock 或 live")
     requested_mode: Mode = raw_mode  # type: ignore[assignment]
 
-    raw_provider = (values.get("FAS_AI_PROVIDER") or DEFAULT_PROVIDER).strip().lower()
-    if raw_provider != "deepseek":
-        raise AIConfigError("当前仅支持 FAS_AI_PROVIDER=deepseek")
+    default_provider = (values.get("FAS_AI_PROVIDER") or DEFAULT_PROVIDER).strip().lower()
+    raw_provider = (selection[1] if selection else None) or default_provider
+    if raw_provider not in DEFAULT_MODELS:
+        raise AIConfigError("FAS_AI_PROVIDER 必须是 deepseek 或 openai")
     provider: ProviderName = raw_provider  # type: ignore[assignment]
 
-    model = (values.get("FAS_AI_MODEL") or DEFAULT_MODELS[provider]).strip()
-    base_url = (values.get("FAS_AI_BASE_URL") or DEFAULT_BASE_URLS[provider]).strip().rstrip("/")
-    api_key = (values.get("FAS_AI_API_KEY") or "").strip()
-    if not api_key:
-        # Convenience for local shells that already export provider keys.  The
-        # documented FAS_AI_API_KEY always takes precedence.
-        api_key = (values.get(f"{provider.upper()}_API_KEY") or "").strip()
+    prefix = f"FAS_AI_{provider.upper()}"
+    generic = values if provider == default_provider else {}
+    model = (values.get(f"{prefix}_MODEL") or generic.get("FAS_AI_MODEL") or DEFAULT_MODELS[provider]).strip()
+    base_url = (values.get(f"{prefix}_BASE_URL") or generic.get("FAS_AI_BASE_URL") or DEFAULT_BASE_URLS[provider]).strip().rstrip("/")
+    api_key = (
+        (values.get(f"{prefix}_API_KEY") or "").strip()
+        or (generic.get("FAS_AI_API_KEY") or "").strip()
+        or (values.get(f"{provider.upper()}_API_KEY") or "").strip()
+    )
 
     config = AIConfig(
         requested_mode=requested_mode,
@@ -245,7 +249,10 @@ def load_config(env: Mapping[str, str] | None = None) -> AIConfig:
     )
 
     if requested_mode == "live" and not api_key:
-        return config.fallback_config("缺少 FAS_AI_API_KEY，已使用 Mock 确定性回退")
+        key_setting = f"{prefix}_API_KEY 或 {provider.upper()}_API_KEY"
+        if provider == default_provider:
+            key_setting = f"FAS_AI_API_KEY、{key_setting}"
+        return config.fallback_config(f"缺少 {key_setting}，已使用 Mock 确定性回退")
     if requested_mode == "live" and not model:
         return config.fallback_config("缺少 FAS_AI_MODEL，已使用 Mock 确定性回退")
     return config
@@ -254,52 +261,41 @@ def load_config(env: Mapping[str, str] | None = None) -> AIConfig:
 def get_config(env: Mapping[str, str] | None = None) -> AIConfig:
     """Return a usable configuration; never raise to the request path."""
 
+    selection = _runtime_selection
     try:
-        config = load_config(env)
+        return load_config(env, selection=selection)
     except AIConfigError as error:
         try:
             values, _ = _resolved_env(env)
-            requested = "live" if (values.get("FAS_AI_MODE") or "").strip().lower() == "live" else "mock"
+            requested = selection[0] if selection else (
+                "live" if (values.get("FAS_AI_MODE") or "").strip().lower() == "live" else "mock"
+            )
         except Exception:  # pragma: no cover - defensive
             requested = "mock"
         fallback = AIConfig(requested_mode=requested, mode=requested)
-        config = fallback.fallback_config(str(error))
-    return _apply_runtime_override(config)
+        return fallback.fallback_config(str(error))
 
 
-def _apply_runtime_override(config: AIConfig) -> AIConfig:
-    override = _runtime_mode
-    if override is None:
-        return config
-    if override == "mock":
-        return replace(config, requested_mode="mock", mode="mock", fallback_reason=None)
-    if config.api_key and config.model:
-        return replace(config, requested_mode="live", mode="live", fallback_reason=None)
-    return replace(
-        config,
-        requested_mode="live",
-        mode="mock",
-        fallback_reason="缺少 FAS_AI_API_KEY，已使用 Mock 确定性回退",
-    )
+def set_runtime_mode(mode: Mode, provider: ProviderName | None = None) -> AIConfig:
+    """Apply a usable selection for this process without editing the environment file."""
 
-
-def set_runtime_mode(mode: str) -> AIConfig:
-    """Switch Mock/live for this process without editing ``.env``."""
-
-    global _runtime_mode
-    normalized = (mode or "").strip().lower()
-    if normalized not in {"mock", "live"}:
+    global _runtime_selection
+    if mode not in {"mock", "live"}:
         raise AIConfigError("FAS_AI_MODE 必须是 mock 或 live")
-    _runtime_mode = normalized  # type: ignore[assignment]
-    return get_config()
+    current = _runtime_selection
+    selected = (mode, provider if provider is not None else current[1] if current else None)
+    config = load_config(selection=selected)
+    if mode == "mock" or config.live:
+        _runtime_selection = selected
+    return config
 
 
 def reset_runtime_mode() -> None:
     """Drop any in-process override; used by tests and local resets."""
 
-    global _runtime_mode
-    _runtime_mode = None
+    global _runtime_selection
+    _runtime_selection = None
 
 
 def runtime_mode() -> Mode | None:
-    return _runtime_mode
+    return _runtime_selection[0] if _runtime_selection else None

@@ -5,3 +5,5 @@ __pycache__/
 .fas-devices.json
 .fas-ai-audit.jsonl
 .fas-ai-audit*.jsonl
+/build/
+/dist/

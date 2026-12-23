@@ -1,0 +1,18 @@
+.guide-shell { padding-block: 1.35rem 3rem; }
+.guide-jumps { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; margin-bottom: 1rem; }
+.guide-jumps a { font-weight: 720; text-underline-offset: .18em; }
+.guide-platforms { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .9rem; }
+.guide-panel {
+  min-width: 0; margin-bottom: .9rem; padding: 1rem clamp(1rem, 3vw, 1.7rem);
+  border: 1px solid var(--line); border-top: 3px solid var(--accent); background: var(--panel);
+  scroll-margin-top: 1rem;
+}
+.guide-panel h2 { margin: 0; font-size: 1.23rem; }
+.guide-panel :is(ol, p) { margin: .65rem 0 0; }
+.guide-panel ol { padding-inline-start: 1.4rem; }
+.guide-panel li + li { margin-top: .38rem; }
+.guide-panel code { font-family: var(--mono); overflow-wrap: anywhere; }
+.guide-panel pre { margin: .85rem 0 0; padding: .75rem 1rem; background: var(--panel-2); white-space: pre-wrap; }
+@media (max-width: 700px) {
+  .guide-platforms { display: block; }
+}

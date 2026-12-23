@@ -23,7 +23,7 @@ except ImportError:  # pragma: no cover - compatibility with other openai builds
     import httpx as _httpx  # type: ignore[no-redef]
 
 from backend.ai.config import AIConfig, get_config, load_config
-from backend.ai.providers import DeepSeekProvider, ModelProvider, ProviderError, build_provider
+from backend.ai.providers import DeepSeekProvider, ModelProvider, OpenAIProvider, ProviderError, build_provider
 
 SECRET_KEY = "sk-secret-provider-test-key-do-not-leak"
 BASE_URL = "https://api.deepseek.com"
@@ -225,9 +225,38 @@ class BuildProviderTest(unittest.TestCase):
         self.assertIsInstance(provider, DeepSeekProvider)
         self.assertEqual(provider.config.model, "deepseek-flash")
 
-    def test_only_deepseek_is_supported(self) -> None:
-        config = AIConfig(requested_mode="live", mode="live", provider="openai", api_key=SECRET_KEY)
-        self.assertIsNone(build_provider(config))
+    def test_openai_provider_uses_official_endpoint(self) -> None:
+        config = load_config({
+            "FAS_AI_ENV_FILE": "", "FAS_AI_MODE": "live", "FAS_AI_PROVIDER": "openai",
+            "FAS_AI_OPENAI_API_KEY": SECRET_KEY, "FAS_AI_OPENAI_BASE_URL": "https://api.openai.com/v1",
+        })
+        provider = build_provider(config)
+        self.assertIsInstance(provider, OpenAIProvider)
+        self.assertEqual(str(provider._client.base_url), "https://api.openai.com/v1/")
+
+    def test_openai_uses_native_tool_calls_and_json_decisions(self) -> None:
+        config = make_config(provider="openai", model="gpt-5-mini")
+        client = FakeClient(result=make_completion(tool_calls=[make_tool_call()]))
+        provider = OpenAIProvider(config, client=client)
+        messages = [{"role": "user", "content": USER_CONTENT}]
+        tool_turn = provider.respond(system=SYSTEM_PROMPT, input=messages, tools=TOOLS)
+        self.assertEqual(tool_turn.tool_calls[0].id, "call_1")
+        request = client.completions.calls[0]
+        self.assertEqual(request["max_completion_tokens"], config.max_output_tokens)
+        self.assertEqual(request["reasoning_effort"], "minimal")
+        self.assertNotIn("extra_body", request)
+        self.assertNotIn("max_tokens", request)
+
+        client.completions._result = make_completion(content=json.dumps(FINAL_PAYLOAD))
+        messages.extend([
+            {"role": "assistant", "tool_calls": [tool_turn.tool_calls[0].model_dump()]},
+            {"role": "tool", "tool_call_id": "call_1", "name": TOOL_NAME, "content": "{}"},
+        ])
+        result = provider.respond(system=SYSTEM_PROMPT, input=messages, tools=[])
+        self.assertEqual(result.decision, "warn")
+        request = client.completions.calls[1]
+        self.assertEqual(request["response_format"], {"type": "json_object"})
+        self.assertEqual(request["messages"][-1], {"role": "tool", "tool_call_id": "call_1", "content": "{}"})
 
     def test_direct_construction_without_key_raises_auth_error(self) -> None:
         with self.assertRaises(ProviderError) as caught:

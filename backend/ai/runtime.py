@@ -64,6 +64,7 @@ def log_review(session, review, reason, source):
             frame = digital_twin.telemetry_device(device, state, now, digital_twin.utc_timestamp())
     session.log(now, "系统管理 Agent", reason, frame, operation={
         "event_id": review["event_id"], "source": source, "stage": "analysis",
+        **({"provider": review["model_provider"], "model": review["model_name"]} if source == "model" else {}),
     })
 
 
@@ -104,6 +105,8 @@ def analyze_review(config):
         if review is None:
             return
         review["model_status"] = "running"
+        review["model_provider"] = config.provider
+        review["model_name"] = config.model
         event_id = review["event_id"]
         payload = {**review, "current_grid": demo.operation_grid(session.latest)}
 

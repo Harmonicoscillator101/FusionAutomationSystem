@@ -2,15 +2,21 @@
 
 FAS 是一个面向演示的聚变装置数字孪生系统。当前演示范围收敛为一个示范城市、一个虚拟并网点和多台聚变数字孪生装置。
 
-首页负责启动和结束全系统演示，设置城市用电需求，显示总净出力、城市需求、供电缺口和装置风险。AI Mission 负责装置层 Agent。能源网络页面展示“装置 → 虚拟并网点 → 城市负荷”的供电关系。
+首页用于启动演示和选择 AI 模式，并显示净出力、城市需求、供电缺口和装置风险。能源网络页面可调整城市用电需求。AI Mission 用于查看 Agent 分析、审批处置方案和回放事件。首页右上角的「使用文档」分别介绍网页端与桌面版。
 
 装置遥测现在包含统一的 `risks` 和 `risk_summary` 字段。风险覆盖撕裂模、密度极限、等离子体压力、热负荷、磁体失超裕度、真空异常，以及托卡马克垂直位移、仿星器磁岛误差和 FRC 平移倾斜/约束性能。当前阈值标记为演示阈值，Agent 通过已有的遥测和 Agent 树工具读取风险值、阈值、状态与证据。
 
-AI Mission 现在既支持默认的 Mock 确定性规则，也支持把 DeepSeek（本项目的系统管理 Agent）接入为真实模型：模型观察遥测、调用白名单工具、给出 `observe / warn / protect` 决策，再由确定性策略层复核并执行既有撕裂模接口。当前只接入 DeepSeek；OpenAI/ChatGPT 未接入。
+AI Mission 支持 Mock 确定性规则、DeepSeek 和 OpenAI。真实模型读取遥测并提出建议，处置由策略层或操作员复核。
 
 ## 本地启动
 
-### 一键启动（推荐）
+### Windows 桌面版
+
+从 [GitHub Releases](https://github.com/Harmonicoscillator101/FusionAutomationSystem/releases) 下载 Windows x64 ZIP，解压后双击 `FAS.exe`。系统需要 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。应用内置 Python 和本地服务，默认 Mock 演示可离线运行。
+
+解压包包含 `.env.example`。如需使用 OpenAI 或 DeepSeek，在 `%LOCALAPPDATA%\FusionAutomationSystem` 创建 `.env`，添加相应密钥，然后重新打开应用。装置登记和日志也保存在该目录。开发者可在已经建立 `.venv` 的仓库根目录运行 `.\scripts\build-desktop.ps1`，产物位于 `dist/FAS.exe`。
+
+### 网页版
 
 双击 `scripts\start-fas.bat`，或在 PowerShell 中执行：
 
@@ -34,40 +40,9 @@ python -m venv .venv
 
 默认无需任何密钥即可按 Mock 模式运行。当前 `requirements.txt` 已包含 DeepSeek 所需的官方 `openai` SDK；真实模型配置见下文。
 
-## 其他用户如何启动（不依赖 DSH）
-
-FAS 运行时不需要 DSH，DSH 只是开发时使用的 Agent 工具。其他用户拿到代码后按以下步骤即可：
-
-1. **拿到包含本次 AI 接入改动的代码。** 若通过 Git 协作，需要先把当前改动提交并推送到仓库，再让其他用户 `git clone` / `git pull`；只克隆远端旧提交不会包含 `backend/ai/`、AI Mission 控制台和启动脚本。也可以直接复制整个项目目录，但**不要复制 `.env`**。
-2. **准备环境。** Windows 10/11 + Python 3.11 或更高版本（已用 3.12 验证）；首次启动需要联网安装依赖，真实 AI 模式还需要后端能访问 `https://api.deepseek.com`。
-3. **一键启动。** 双击 `scripts\start-fas.bat`，或运行上面的 PowerShell 命令。没有 `.env` 时脚本会自动创建，默认是 Mock 模式，**不需要 API key 也能完整演示**。
-4. **启用真实 AI。** 每个用户使用自己的 DeepSeek key：编辑本地 `.env`（参考 `.env.example`），设置
-
-   ```text
-   FAS_AI_MODE=live
-   FAS_AI_PROVIDER=deepseek
-   FAS_AI_MODEL=deepseek-flash
-   FAS_AI_API_KEY=<该用户自己的 DeepSeek API key>
-   ```
-
-   然后重新运行启动脚本。已经以 Mock 启动时，也可以直接打开 AI Mission，点击“启动真实 AI 模式”（要求后端已配置 key）；重启服务后仍以 `.env` 为准。
-5. **安全边界。** `.env` 已被 `.gitignore` 忽略，包含 API key，**不要提交、不要发给别人、不要随项目压缩包一起分发**。`.env.example` 只有占位符，可以安全分享。所有 key 只在后端读取，浏览器页面不会接触；没有 key 或网络不可用时自动回退 Mock。
-
-手动启动命令（任一系统）：
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
-```
-
-启动后打开 http://127.0.0.1:8000/ 和 http://127.0.0.1:8000/mission。
-
-所有模块页（总览、数字孪生、AI Mission、能源网络）顶部都提供“模块导航”，可直接跳转到其他模块；首页同时保留原有顶部导航。
-
 ## 演示流程
 
-在总览选择 Mock 或真实 DeepSeek 后启动全系统演示。托卡马克循环运行有限脉冲，仿星器保持稳态，FRC 默认按形成、压缩、短时维持、衰减循环运行，可在装置详情切换为稳态。FRC 的 1 演示秒对应 10 仿真毫秒。电网页可在演示运行中修改城市用电需求，初始需求取启动时预计净出力的 95%。
+在总览选择 Mock、DeepSeek 或 OpenAI 后启动全系统演示。托卡马克循环运行有限脉冲，仿星器保持稳态，FRC 默认按形成、压缩、短时维持、衰减循环运行，可在装置详情切换为稳态。FRC 的 1 演示秒对应 10 仿真毫秒。电网页可在演示运行中修改城市用电需求，初始需求取启动时预计净出力的 95%。
 
 每次采样先更新数字孪生，再汇总装置的 `outputs.net_electric_mwe`。当发电不足时，电力子 Agent 按缺口和库存约束补供城市，页面显示补供后的实际缺口。有余电时优先用余电充库。聚变出力已满足城市需求时，演示还假设有一路独立电源以 0.2 MW 慢充，计入库存恢复功率。充放电按演示秒积分为电量。
 
@@ -79,7 +54,11 @@ python -m venv .venv
 
 演示期间新增或删除自建装置后，首页、AI Mission 和能源网络会随采样更新目录与净出力汇总。城市需求仍使用首页已设定的值。打开自建装置的详情页可删除该装置，预置装置用于基础演示。
 
-## 真实 AI 模式（DeepSeek 系统管理 Agent）
+## 真实 AI 模式
+
+DeepSeek 系统管理 Agent 和 OpenAI 适配器使用同一个审批流程。配置完成后可从首页选择模型提供方，也可在 AI Mission 选择「启动真实 AI 模式」启用当前提供方。
+
+在网页服务的仓库根目录或桌面版的 `%LOCALAPPDATA%\FusionAutomationSystem` 中编辑 `.env`。设置 `FAS_AI_OPENAI_API_KEY` 后即可在首页选择 OpenAI。默认模型为 `gpt-5-mini`，可用 `FAS_AI_OPENAI_MODEL` 覆盖。也可配置 `FAS_AI_DEEPSEEK_API_KEY`，让两个服务商同时可选。原有 `FAS_AI_API_KEY` 继续供 `FAS_AI_PROVIDER` 指定的默认服务商使用。
 
 默认 `FAS_AI_MODE=mock`，无需密钥即可完成演示。接入真实 Agent 时，在仓库根目录创建 `.env`（参考 `.env.example`；`.env` 已被 `.gitignore` 忽略，密钥只放在后端，不进仓库、不下发浏览器）：
 
@@ -127,7 +106,7 @@ AI Mission 页面显示当前模式、模型、回退原因、最近分析（dec
 | `POST /api/ai/analyze` | 运行一次真实 Agent 分析，可提交 `{"run_id": "...", "device_id": "tokamak-01", "apply": true}` |
 | `GET /api/ai/runs` | 读取最近 Agent 分析审计记录，可带 `?limit=20` |
 | `POST /api/ai/takeover` | 人工接管或恢复 Agent 处置，提交 `{"run_id": "...", "active": true}` |
-| `POST /api/ai/mode` | 在网页内切换运行时 AI 模式，提交 `{"mode": "mock"}` 或 `{"mode": "live"}`；重启后以 `.env` 为准 |
+| `POST /api/ai/mode` | 切换运行时 AI 模式，提交 `{"mode": "mock"}` 或 `{"mode": "live", "provider": "openai"}`，提供方也可选 `deepseek` |
 
 `GET /api/demo/supply` 还返回 `storage`，Agent 可通过 `read_city_supply` 读取同一份供电快照。`virtual_grid_point.supply_mw` 是装置净出力汇总，`city.served_mw` 是城市实际获供。`city.generation_deficit_mw` 为补供前的缺口，`city.shortfall_mw` 为补供后的剩余缺口。库存使用 MWh 记录电量，使用 MW 记录余电充入（`fusion_charge_mw`）、模拟慢充（`recovery_mw`）和放电（`discharge_mw`）。
 
@@ -151,13 +130,13 @@ AI Mission 页面显示当前模式、模型、回退原因、最近分析（dec
 
 后续如果需要扩展到多城市或完整电网，再单独设计电站映射、储能调度和潮流接口，避免和单城市演示混用两套状态。
 
-真正 AI 模型接入的原始方案（含 OpenAI / DeepSeek 示例）见 [AI 模型接入方案](docs/ai-model-integration.md)；当前实际接入的是 DeepSeek，运行配置、工具白名单、策略复核和回退行为见上文“真实 AI 模式（DeepSeek 系统管理 Agent）”。
+原始设计见 [AI 模型接入方案](docs/ai-model-integration.md)。
 
 ## 收尾待办
 
 - [x] **补充撕裂模事件。** 手动轻度上报、手动严重保护与 Mock 自动检测均已接入。
 - [x] **接入主动事件与被动事件。** 操作员注入与 Agent 自动检测共用事件记录和回放。
-- [x] **提供 Mock 模式和正式 AI 模式。** 已接入 DeepSeek 真实系统管理 Agent：provider、工具白名单、策略层、审计、回退与人工接管均已完成；OpenAI/ChatGPT 不在当前接入范围。
+- [x] **提供 Mock 模式和真实 AI 模式。** 首页支持切换 DeepSeek 和 OpenAI。
 - [x] **统一构成主义视觉风格。** 首页、数字孪生、AI Mission 和能源网络共用纸白底、墨黑与朱红几何、清晰字级和模块导航。
 
 ## 目录
@@ -183,3 +162,7 @@ web/network.html             能源网络供电图兼容入口
 web/static/supply/           单城市供电图样式和轮询脚本
 web/static/module-nav.css    所有模块页共用的“模块导航”样式
 ```
+
+## 许可证
+
+项目代码采用 [MIT License](LICENSE)。第三方组件及数据保留各自的许可证。桌面分发包附带第三方许可与来源说明。

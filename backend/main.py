@@ -35,7 +35,7 @@ async def lifespan(app):
 app = FastAPI(title="Fusion Automation System", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
 
-NO_CACHE_PAGE_PATHS = {"/", "/energy", "/network", "/mission", "/digital-twin"}
+NO_CACHE_PAGE_PATHS = {"/", "/energy", "/network", "/mission", "/digital-twin", "/guide"}
 
 
 def should_no_cache(path: str) -> bool:
@@ -72,6 +72,11 @@ app.include_router(ai_router)
 @app.get("/", include_in_schema=False)
 def home():
     return FileResponse(WEB_DIR / "index.html")
+
+
+@app.get("/guide", include_in_schema=False)
+def guide():
+    return FileResponse(WEB_DIR / "guide.html")
 
 
 @app.get("/mission", include_in_schema=False)
