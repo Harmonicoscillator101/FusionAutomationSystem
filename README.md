@@ -1,5 +1,7 @@
 # Fusion Automation System
 
+[**打开网页版演示（Mock）**](https://fas-mock-demo.onrender.com/) · [下载 Windows 桌面版](https://github.com/Harmonicoscillator101/FusionAutomationSystem/releases)
+
 FAS 是一个面向演示的聚变装置数字孪生系统。当前演示范围收敛为一个示范城市、一个虚拟并网点和多台聚变数字孪生装置。
 
 首页用于启动演示和选择 AI 模式，并显示净出力、城市需求、供电缺口和装置风险。能源网络页面可调整城市用电需求。AI Mission 用于查看 Agent 分析、审批处置方案和回放事件。首页右上角的「使用文档」分别介绍网页端与桌面版。
